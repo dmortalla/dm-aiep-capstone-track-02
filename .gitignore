@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local secrets
+.env
+.env.*
+!.env.example
+
+# Local tooling
+.uv-cache/
+.streamlit/secrets.toml
+
+# Local evidence and artifacts
+EVIDENCE/
+*.log
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/
