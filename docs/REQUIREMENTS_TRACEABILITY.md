@@ -1,0 +1,176 @@
+# Requirements Traceability
+
+Status: S01 architecture baseline, accepted by the owner on 2026-11-12 (independent-review corrections C1 to C12 and R-1 to R-6 applied). Every row is **Planned**. No acceptance test exists yet. Test IDs are reserved names that the owning story must use. All 12 ADRs were Accepted on 2026-11-12 by explicit owner authorization. "Planned" describes story progress only. At any release assessment every requirement is Verified or explicitly Not met with a reason, and at a milestone a requirement that is not implemented yet is recorded as "Not met — not yet implemented". The `AD-` IDs are Builder restatements of the owner-approved direction quoted in REQUIREMENTS.md section 2.1.
+
+Evidence classes and statuses are defined in [DEFINITION_OF_DONE.md](DEFINITION_OF_DONE.md).
+
+## 1. Course requirements to project requirements and stories
+
+| Course ID | Course source line | Approved direction | Project requirements | Stories |
+|---|---|---|---|---|
+| CR-OBJ | Integrate all program concepts into a large-scale production-grade AI application | AD-01 to AD-15 | All tier 3 | S01 to S14 |
+| CR-TRK2 | Track 2: AI Operations Automation Platform (Power Automate + agents) | AD-01, AD-03, AD-05 | FR-01, FR-06, PA-01, PA-03, PA-04 | S04, S07, S09 |
+| CR-T1 | Production-grade RAG system | AD-08 | FR-02, RAG-01 to RAG-05, SEC-05 | S05, S06, S07 |
+| CR-T2 | Tool-using AI agents with harness controls | AD-05, AD-09 | FR-02, FR-03, AGT-01, AGT-03, MCP-01, MCP-02, SEC-05 | S06, S07 |
+| CR-T3 | Multi-agent orchestration | AD-04, AD-05 | FR-02, AGT-01, AGT-02 | S07 |
+| CR-T4 | Evaluation & observability pipelines | AD-11 | OBS-01, OBS-02, EVAL-01, SLO-01, COST-01, RAG-05 | S05, S12 |
+| CR-T5 | MCP integrations | AD-09 | MCP-01 to MCP-04 | S06 |
+| CR-T6 | Deployment infrastructure | AD-15 | DEP-02, DEP-03, DEP-04, SEC-08 | S02, S14 |
+| CR-T7 | Security & governance layer | AD-06, AD-07, AD-14 | FR-04, FR-05, FR-08, SEC-01 to SEC-09, RAG-02, MCP-03, PA-02, COST-01, GOV-05 | S02, S03, S04, S06, S08, S09, S12 |
+| CR-D1 | End-to-end AI platform | AD-01 | FR-01 to FR-10, UI-03, PA-04 | S02 to S14 |
+| CR-D2 | Architecture diagrams | All | GOV-02 | S01 (design), S14 (conformance) |
+| CR-D3 | Evaluation report | AD-11, AD-13 | EVAL-02, FR-10, DM-05 | S12 |
+| CR-D4 | Deployment documentation | AD-15 | DEP-01, DEP-05 | S14 |
+| CR-D5 | Demo presentation | AD-12 | GOV-03, FR-09, UI-03 | S14 |
+| CR-D6 | GitHub repository | AD-15 | GOV-04, FR-10, DEP-01 | S01 onward, S14 |
+| CR-D7 | Production readiness checklist | AD-15 | GOV-01 | S14 |
+
+## 2. ADRs to approved direction and stories
+
+| ADR | Decision | Approved direction | Primary stories | Key requirements |
+|---|---|---|---|---|
+| ADR-001 | GCP reference cloud and provider separation | AD-02 | S02, S10, S14 | DM-01, DEP-03 |
+| ADR-002 | Power Automate adapter without security authority | AD-03, AD-10 | S09, S11 | FR-05, FR-06, FR-07, PA-01, PA-02, PA-03, PA-04 |
+| ADR-003 | Application-owned orchestration and durable workflow | AD-01, AD-04, AD-10 | S04, S07, S11 | FR-01, FR-05, FR-06, FR-07, FR-08, REL-01, REL-02, REL-03, REL-04, REL-05, REL-06, AGT-02, GOV-05 |
+| ADR-004 | LLM output is untrusted and cannot grant authority | AD-07 | S02, S03, S07, S08 | FR-03, FR-04, SEC-04, SEC-05, AGT-03, RAG-04 |
+| ADR-005 | Independent policy enforcement and HITL | AD-06 | S03, S08 | FR-04, FR-05, FR-08, SEC-01, SEC-02, SEC-03, SEC-04, SEC-09, REL-06, RAG-02, PA-02, DM-02, UI-02, GOV-05 |
+| ADR-006 | Bounded agents and least tool authority | AD-05, AD-09 | S06, S07 | FR-02, FR-03, SEC-09, AGT-01, AGT-02, AGT-03, MCP-01, MCP-02 |
+| ADR-007 | RAG provenance and untrusted retrieval | AD-07, AD-08 | S05 | FR-02, SEC-05, RAG-01, RAG-02, RAG-03, RAG-04, RAG-05 |
+| ADR-008 | MCP trust boundaries | AD-07, AD-09 | S06 | SEC-05, MCP-01, MCP-02, MCP-03, MCP-04 |
+| ADR-009 | Deterministic/live dual execution | AD-13, AD-14 | S02, S10 | FR-10, SEC-06, PA-03, EVAL-02, COST-01, DM-01, DM-02, DM-03, DM-04, DM-05 |
+| ADR-010 | Observability, evaluation, SLO, and cost telemetry | AD-11 | S12 | SEC-07, RAG-05, OBS-01, OBS-02, EVAL-01, EVAL-02, SLO-01, COST-01, DM-03 |
+| ADR-011 | Streamlit presentation-only boundary | AD-12 | S13 | FR-09, UI-01, UI-02, UI-03, GOV-03 |
+| ADR-012 | Reproducible least-privilege, release-gated infrastructure | AD-14, AD-15 | S14 | SEC-06, SEC-08, MCP-04, PA-04, DEP-01, DEP-02, DEP-03, DEP-04, DEP-05, DEP-06, GOV-01, GOV-04 |
+
+## 3. Project requirements matrix
+
+Owner = the story that must deliver the acceptance test. Contributing = stories that build parts of it.
+
+| Req | Serves | ADR | Owner | Contributing | Acceptance test ID | Min evidence | Status |
+|---|---|---|---|---|---|---|---|
+| FR-01 | CR-TRK2, CR-D1, AD-01, AD-10 | ADR-003 | S04 | S02 | AT-FR-01 | E2 | Planned |
+| FR-02 | CR-T1, CR-T2, CR-T3, AD-01, AD-05, AD-08 | ADR-006, ADR-007 | S07 | S05, S06 | AT-FR-02 | E2 | Planned |
+| FR-03 | CR-T2, AD-01, AD-05, AD-07 | ADR-004, ADR-006 | S07 | S02 | AT-FR-03 | E2 | Planned |
+| FR-04 | CR-T7, AD-05, AD-06, AD-07 | ADR-004, ADR-005 | S08 | S03, S07 | AT-FR-04 | E2 | Planned |
+| FR-05 | CR-T7, AD-01, AD-03, AD-06 | ADR-005, ADR-002, ADR-003 | S08 | S03, S11 | AT-FR-05 | E2 | Planned |
+| FR-06 | CR-TRK2, AD-01, AD-03, AD-10 | ADR-002, ADR-003 | S09 | S04 | AT-FR-06 | E2 (sim), E4 (PA) | Planned |
+| FR-07 | AD-01, AD-10 | ADR-003, ADR-002 | S11 | S07 | AT-FR-07 | E2 | Planned |
+| FR-08 | CR-T7, AD-06 | ADR-003, ADR-005 | S04 | S03 | AT-FR-08 | E2 | Planned |
+| FR-09 | CR-D1, CR-D5, AD-12 | ADR-011 | S13 | — | AT-FR-09 | E3 | Planned |
+| FR-10 | CR-D1, CR-D3, CR-D6, AD-13 | ADR-009 | S02 (runner), S14 (full suite) | S03 to S13 | AT-FR-10 | E3 | Planned |
+| SEC-01 | CR-T7, AD-06 | ADR-005 | S03 | — | AT-SEC-01 | E2 | Planned |
+| SEC-02 | CR-T7, AD-06 | ADR-005 | S03 | S04, S05, S08, S09, S10, S11 | AT-SEC-02 | E2 | Planned |
+| SEC-03 | CR-T7, AD-06 | ADR-005 | S03 | — | AT-SEC-03 | E2 | Planned |
+| SEC-04 | CR-T7, AD-03, AD-06, AD-07 | ADR-004, ADR-005 | S03 (a), S07 (b), S08 (c), S09 (d) | — | AT-SEC-04a to AT-SEC-04d | E2 | Planned |
+| SEC-05 | CR-T1, CR-T2, CR-T7, AD-07, AD-08 | ADR-004, ADR-007, ADR-008 | S06 | S05, S07 | AT-SEC-05 | E2 | Planned |
+| SEC-06 | CR-T7, AD-14 | ADR-009, ADR-012 | S02 (a) | S10, S12 (b), S13 (c), S14 (d) | AT-SEC-06a to AT-SEC-06d | E1, E2 | Planned |
+| SEC-07 | CR-T7, AD-11 | ADR-010 | S12 | — | AT-SEC-07 | E2 | Planned |
+| SEC-08 | CR-T6, CR-T7, AD-15 | ADR-012 | S02 | S14 | AT-SEC-08 | E1 | Planned |
+| SEC-09 | CR-T7, AD-09 | ADR-005, ADR-006 | S03 | S06 | AT-SEC-09 | E2 | Planned |
+| REL-01 | AD-04, AD-10 | ADR-003 | S04 | — | AT-REL-01 | E2 | Planned |
+| REL-02 | AD-01, AD-04 | ADR-003 | S04 | — | AT-REL-02 | E2 | Planned |
+| REL-03 | AD-10 | ADR-003 | S04 | S09 | AT-REL-03 | E2 | Planned |
+| REL-04 | AD-04 | ADR-003 | S04 | — | AT-REL-04 | E2 | Planned |
+| REL-05 | AD-04, AD-10 | ADR-003 | S04 | S09, S10 | AT-REL-05 | E2 | Planned |
+| REL-06 | AD-10 | ADR-003, ADR-005 | S11 | S08 | AT-REL-06 | E2 | Planned |
+| AGT-01 | CR-T2, CR-T3, AD-05 | ADR-006 | S07 | — | AT-AGT-01 | E2 | Planned |
+| AGT-02 | CR-T3, AD-04, AD-05 | ADR-003, ADR-006 | S07 | — | AT-AGT-02 | E2 | Planned |
+| AGT-03 | CR-T2, AD-05, AD-07 | ADR-004, ADR-006 | S07 | — | AT-AGT-03 | E2 | Planned |
+| RAG-01 | CR-T1, AD-08 | ADR-007 | S05 | — | AT-RAG-01 | E2 | Planned |
+| RAG-02 | CR-T1, CR-T7, AD-06, AD-08 | ADR-007, ADR-005 | S05 | — | AT-RAG-02 | E2 | Planned |
+| RAG-03 | CR-T1, AD-08 | ADR-007 | S05 | S07 | AT-RAG-03 | E2 | Planned |
+| RAG-04 | CR-T1, AD-07, AD-08 | ADR-007, ADR-004 | S05 | S06, S07 | AT-RAG-04 | E2 | Planned |
+| RAG-05 | CR-T1, CR-T4, AD-08, AD-11 | ADR-007, ADR-010 | S05 | S10, S12 | AT-RAG-05 | E2 (det), E4 (live) | Planned |
+| MCP-01 | CR-T2, CR-T5, AD-09 | ADR-006, ADR-008 | S06 | — | AT-MCP-01 | E2 | Planned |
+| MCP-02 | CR-T2, CR-T5, AD-07, AD-09 | ADR-006, ADR-008 | S06 | — | AT-MCP-02 | E2 | Planned |
+| MCP-03 | CR-T5, CR-T7, AD-07, AD-09 | ADR-008 | S06 | — | AT-MCP-03 | E2 | Planned |
+| MCP-04 | CR-T5, AD-09, AD-14 | ADR-008, ADR-012 | S06 | — | AT-MCP-04 | E1, E2 | Planned |
+| PA-01 | CR-TRK2, AD-03 | ADR-002 | S09 | — | AT-PA-01 | E2 | Planned |
+| PA-02 | CR-T7, AD-03, AD-06 | ADR-002, ADR-005 | S09 | — | AT-PA-02 | E2 | Planned |
+| PA-03 | CR-TRK2, AD-13 | ADR-002, ADR-009 | S09 | — | AT-PA-03 | E2 (sim), E4 (live) | Planned |
+| PA-04 | CR-TRK2, CR-D1 | ADR-002, ADR-012 | S09 | S14 | AT-PA-04 | E4 | Planned |
+| OBS-01 | CR-T4, AD-11 | ADR-010 | S12 | — | AT-OBS-01 | E2 | Planned |
+| OBS-02 | CR-T4, AD-11 | ADR-010 | S12 | — | AT-OBS-02 | E2 | Planned |
+| EVAL-01 | CR-T4, AD-11 | ADR-010 | S12 | S05 | AT-EVAL-01 | E2 | Planned |
+| EVAL-02 | CR-D3, AD-11, AD-13 | ADR-010, ADR-009 | S12 | — | AT-EVAL-02 | E3 (det), E4 (live) | Planned |
+| SLO-01 | CR-T4, AD-11 | ADR-010 | S12 | S14 | AT-SLO-01 | E3, E5 | Planned |
+| COST-01 | CR-T4, CR-T7, AD-11, AD-14 | ADR-010, ADR-009 | S12 | S10 | AT-COST-01 | E2 | Planned |
+| DM-01 | AD-13 | ADR-009, ADR-001 | S02 | — | AT-DM-01 | E2, E3 | Planned |
+| DM-02 | AD-13, AD-14 | ADR-009, ADR-005 | S10 | S03 | AT-DM-02 | E2 | Planned |
+| DM-03 | AD-11, AD-13 | ADR-009, ADR-010 | S02 | S12, S13 | AT-DM-03 | E2 | Planned |
+| DM-04 | AD-13 | ADR-009 | S10 | — | AT-DM-04 | E2 | Planned |
+| DM-05 | AD-13, CR-D3 | ADR-009 | S14 | S12 | AT-DM-05 | E0 + review | Planned |
+| UI-01 | AD-12 | ADR-011 | S13 | — | AT-UI-01 | E2 | Planned |
+| UI-02 | AD-06, AD-12 | ADR-011, ADR-005 | S13 | — | AT-UI-02 | E2 | Planned |
+| UI-03 | CR-D1, CR-D5, AD-12 | ADR-011 | S13 | — | AT-UI-03 | E3 | Planned |
+| DEP-01 | CR-D4, CR-D6, AD-15 | ADR-012 | S14 | S13 | AT-DEP-01 | E3 | Planned |
+| DEP-02 | CR-T6, AD-15 | ADR-012 | S14 | — | AT-DEP-02 | E1 | Planned |
+| DEP-03 | CR-T6, AD-02, AD-15 | ADR-012, ADR-001 | S14 | — | AT-DEP-03 | E1 (plan), E5 (applied) | Planned |
+| DEP-04 | CR-T6, AD-15 | ADR-012 | S14 | S02 | AT-DEP-04 | E1 to E3 (milestone), plus E4 and E5 (full) | Planned |
+| DEP-05 | CR-D4, AD-15 | ADR-012 | S14 | — | AT-DEP-05 | E3, E5 | Planned |
+| DEP-06 | AD-14, AD-15 | ADR-012 | S01 | All | AT-DEP-06 (review check) | E0 | Planned |
+| GOV-01 | CR-D7 | ADR-012 | S14 | — | AT-GOV-01 | E0 + links | Planned |
+| GOV-02 | CR-D2 | All | S01 (design), S14 (conformance) | — | AT-GOV-02 | E0, E3 | Planned |
+| GOV-03 | CR-D5 | ADR-011 | S14 | S13 | AT-GOV-03 | E3 | Planned |
+| GOV-04 | CR-D6 | ADR-012 | S14 | — | AT-GOV-04 | E3 | Planned |
+| GOV-05 | CR-T7, AD-06 | ADR-005, ADR-003 | S04 | S03 | AT-GOV-05 | E2 | Planned |
+
+### 3.1 Sliced requirements and scenarios
+
+These items cannot be fully tested by one story because the data paths or components they cover arrive in later stories. Each slice has its own test and the owner column of the matrix names every slice owner.
+
+| Item | Slice | Story | What the slice proves |
+|---|---|---|---|
+| SEC-02 | Tenant filter, target authorizer, deterministic fixture inventory | S03 | Tenant filter on the API and state paths, and target ownership and scope check unit tests against the deterministic fixture inventory (ARCHITECTURE.md section 4.2) |
+| SEC-02 | Pre-policy target check | S08 | A plan step with a cross-tenant or out-of-scope target is rejected before policy evaluation |
+| SEC-02 | Pre-dispatch target check | S09 | Dispatch is refused for a target that fails the check, including a cross-tenant target |
+| SEC-02 | Pre-compensation-dispatch target check | S11 | Compensation dispatch is refused for a target that fails the check |
+| SEC-02 | Validated live inventory source | S10 | Live dispatch is refused until the live resource inventory source is validated. Stale, unknown, or ambiguous records fail closed. |
+| SEC-04 | (a) Authorization input boundary | S03 | Authorization takes no agent, retrieval, tool, or callback output |
+| SEC-04 | (b) Agent output | S07 | Hostile or invalid agent output cannot change authorization or state (SCN-07) |
+| SEC-04 | (c) Policy and approval | S08 | Agent output cannot lower or waive a policy decision or satisfy an approval |
+| SEC-04 | (d) Callbacks | S09 | A callback cannot approve or change a plan |
+| SEC-06 | (a) Secrets port, logs, results, audit | S02 | Canary absent from logs, results files, and audit records |
+| SEC-06 | (b) Traces and metrics | S12 | Canary absent from traces and metrics |
+| SEC-06 | (c) UI responses | S13 | Canary absent from UI responses |
+| SEC-06 | (d) Release candidate | S14 | No secrets in images or infrastructure code, canary run on the release candidate |
+| SCN-01 | Lifecycle through `VERIFIED` | S11 | FR-01 to FR-08 behavior end to end |
+| SCN-01 | Span tree | S12 | OBS-01 span tree for the same scenario |
+| SCN-01 | UI smoke | S13 | The same scenario is visible in the UI |
+| SCN-04 | Part 1: principal, API, workflow reads | S03 | Cross-tenant read denied |
+| SCN-04 | Part 2: retrieval | S05 | Cross-tenant retrieval denied before ranking |
+| SCN-04 | Part 3: approvals and targets (completes) | S08 | Cross-tenant approval refused and cross-tenant target rejected |
+| SCN-05 | Intake | S04 | Duplicate signal creates one workflow |
+| SCN-05 | Dispatch | S09 | Replayed dispatch gives one side effect |
+
+## 4. Stories to requirements and scenarios
+
+| Story | Owns | Contributes to | Scenario slices | ADRs |
+|---|---|---|---|---|
+| S01 Engineering contract and documentation | DEP-06, GOV-02 (design) | — | — | All (written, Accepted 2026-11-12) |
+| S02 Typed contracts and deterministic runtime | DM-01, DM-03, FR-10 (runner), SEC-06 (a), SEC-08 | FR-01, FR-03, DEP-04, DEP-06 | — | ADR-001, ADR-004, ADR-009, ADR-011 |
+| S03 Identity, tenant isolation, RBAC, authorization | SEC-01, SEC-02, SEC-03, SEC-04 (a), SEC-09 | FR-04, FR-05, FR-08, FR-10, DM-02, DEP-06, GOV-05 | SCN-04 part 1 | ADR-004, ADR-005 |
+| S04 Durable workflow state and idempotency | FR-01, FR-08, REL-01, REL-02, REL-03, REL-04, REL-05, GOV-05 | FR-06, FR-10, SEC-02, DEP-06 | SCN-05 (intake) | ADR-003 |
+| S05 Production RAG | RAG-01, RAG-02, RAG-03, RAG-04, RAG-05 | FR-02, FR-10, SEC-02, SEC-05, EVAL-01, DEP-06 | SCN-04 part 2 | ADR-007 |
+| S06 Tool harness and MCP security | MCP-01, MCP-02, MCP-03, MCP-04, SEC-05 | FR-02, FR-10, SEC-09, RAG-04, DEP-06 | — | ADR-006, ADR-008 |
+| S07 Multi-agent orchestration | FR-02, FR-03, AGT-01, AGT-02, AGT-03, SEC-04 (b) | FR-04, FR-07, FR-10, SEC-05, RAG-03, RAG-04, DEP-06 | SCN-03, SCN-07 | ADR-003, ADR-004, ADR-006 |
+| S08 Policy and human approvals | FR-04, FR-05, SEC-04 (c) | FR-10, SEC-02, REL-06, DEP-06 | SCN-02, SCN-04 part 3 (completes) | ADR-004, ADR-005 |
+| S09 Power Automate integration | FR-06, PA-01, PA-02, PA-03, PA-04, SEC-04 (d) | FR-10, SEC-02, REL-03, REL-05, DEP-06 | SCN-05 (dispatch) | ADR-002 |
+| S10 GCP and Vertex AI live adapters | DM-02, DM-04 | FR-10, SEC-02, SEC-06, REL-05, RAG-05, COST-01, DEP-06 | SCN-08 | ADR-001, ADR-009 |
+| S11 Verification, compensation, and recovery | FR-07, REL-06 | FR-05, FR-10, SEC-02, DEP-06 | SCN-06, SCN-01 (lifecycle) | ADR-002, ADR-003 |
+| S12 Observability, evaluation, cost, and SLO | OBS-01, OBS-02, SEC-07, EVAL-01, EVAL-02, SLO-01, COST-01 | FR-10, SEC-06 (b), RAG-05, DM-03, DM-05, DEP-06 | SCN-01 (span tree) | ADR-010 |
+| S13 Streamlit reviewer/operator interface | FR-09, UI-01, UI-02, UI-03 | FR-10, SEC-06 (c), DM-03, DEP-01, DEP-06, GOV-03 | SCN-01 (UI smoke) | ADR-011 |
+| S14 Deployment, adversarial acceptance, and release | DEP-01, DEP-02, DEP-03, DEP-04, DEP-05, DM-05, GOV-01, GOV-02 (conformance), GOV-03, GOV-04, FR-10 (full suite) | SEC-06 (d), SEC-08, PA-04, SLO-01, DEP-06 | All SCN-01 to SCN-08 rerun as release gate G4 and G6 | ADR-012, all |
+
+## 5. Scenarios to requirements
+
+| Scenario | Requirements exercised | Completed in |
+|---|---|---|
+| SCN-01 Happy path | FR-01 to FR-08 (lifecycle), OBS-01 (span tree) | Lifecycle in S11, span tree in S12, UI smoke in S13 |
+| SCN-02 Approval rejected | FR-05 | S08 |
+| SCN-03 Prompt injection in retrieved runbook | SEC-05, RAG-04, AGT-03 | S07 |
+| SCN-04 Cross-tenant access | SEC-02, RAG-02, FR-04, FR-05 | S03 (part 1), S05 (part 2), S08 (part 3) |
+| SCN-05 Duplicate signal and replayed dispatch | FR-01, FR-06, REL-03 | S04 (intake) and S09 (dispatch) |
+| SCN-06 False success, with compensation approval cases | FR-05, FR-07, REL-06 | S11 |
+| SCN-07 Invalid LLM output | FR-03, AGT-03, SEC-04 | S07 |
+| SCN-08 Unauthorized live mode and live authorization record tampering | DM-02, DM-04 | S10 |

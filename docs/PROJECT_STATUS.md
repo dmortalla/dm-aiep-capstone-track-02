@@ -1,0 +1,88 @@
+# Project Status
+
+Last updated: 2026-11-12, S01 candidate revision 3 (corrections C1 to C12, final review conditions R-1 to R-6, two architecture infographics, and low-severity corrections applied), S01 architecture baseline accepted by the owner on 2026-11-12 (see Acceptance record below). Not yet committed.
+
+## Acceptance record
+
+- **Decision.** On 2026-11-12 the owner approved: "Accept the Module 11 Track 2 S01 architecture baseline and authorize promotion of all 12 ADRs to Accepted. Do not stage or commit."
+- **Independent Reviewer recommendation.** ACCEPT.
+- **ADRs.** All 12 promoted from Proposed to Accepted. Only the status line of each ADR changed.
+- **Evidence class.** This record is supplied conversation evidence. It is not independently verified repository history and it is not a signed acceptance artifact. The S01 files are untracked and uncommitted.
+- **Not claimed.** No runtime implementation, no deployment, no live run, and no Verified requirement. S02 has not started. All earlier evidence limitations remain, including unverified Mermaid rendering and Q-01 to Q-06.
+
+## Summary
+
+| Item | State |
+|---|---|
+| Current story | S01 Engineering contract and documentation, **architecture baseline accepted by the owner 2026-11-12, documentation not yet committed** |
+| Baseline | `main` at `ae4ee4784d917367701a2579bc6b6d220ee4219f` |
+| Application code | None. No application runtime implementation is claimed. |
+| Infrastructure or cloud resources | None. No cloud deployment is claimed. |
+| Architecture infographics (E0) | Two created: `docs/diagrams/enterprise-agentic-operations-platform.png` and `docs/diagrams/security-trust-boundaries-human-approval.png`. Reported by the owner on 2026-11-12 as independently visually reviewed (the Reviewer's record is not in this repository). Reproducibility check (`python3 docs/diagrams/generate_infographics.py --check`) passed. Reference design, not deployed. |
+| Mermaid diagrams | Supplementary source. **Rendering is unverified**: no renderer was available and none was installed. |
+| Live provider runs (E4) | None |
+| Deployments (E5) | None |
+| Requirements Verified | 0 |
+| Remote repository | None configured in `.git/config` |
+| ADR status | All 12 Accepted on 2026-11-12 by explicit owner authorization. Technologies marked proposed in the ADRs stay proposed implementation choices (Q-05). |
+| S02 | Not started |
+| Possible release class today | None. Only a deterministic milestone could ever be released before S14, and only with limited evidence labels (DEFINITION_OF_DONE.md). |
+| Original course PNG in repository | No. The course text is an owner-supplied transcription that is not independently source-verified. |
+
+## Stories
+
+| Story | Status |
+|---|---|
+| S01 Engineering contract and documentation | Accepted by the owner 2026-11-12. Documentation not yet committed. No runtime implementation. |
+| S02 Typed contracts and deterministic runtime | Planned |
+| S03 Identity, tenant isolation, RBAC, authorization | Planned |
+| S04 Durable workflow state and idempotency | Planned |
+| S05 Production RAG | Planned |
+| S06 Tool harness and MCP security | Planned |
+| S07 Multi-agent orchestration | Planned |
+| S08 Policy and human approvals | Planned |
+| S09 Power Automate integration | Planned |
+| S10 GCP and Vertex AI live adapters | Planned |
+| S11 Verification, compensation, and recovery | Planned |
+| S12 Observability, evaluation, cost, and SLO | Planned |
+| S13 Streamlit reviewer/operator interface | Planned |
+| S14 Deployment, adversarial acceptance, and release | Planned |
+
+## Course deliverables
+
+| Deliverable | Status |
+|---|---|
+| CR-D1 End-to-end AI platform | Planned (S02 to S14) |
+| CR-D2 Architecture diagrams | Design-level diagrams in `docs/ARCHITECTURE.md` (E0). Conformance check at S14. |
+| CR-D3 Evaluation report | Planned (S12) |
+| CR-D4 Deployment documentation | Planned (S14) |
+| CR-D5 Demo presentation | Planned (S14) |
+| CR-D6 GitHub repository | Local repository exists. No remote configured. |
+| CR-D7 Production readiness checklist | Planned (S14) |
+
+## Risks
+
+| ID | Risk | Mitigation |
+|---|---|---|
+| R-01 | The course lists a 6 hour module. The approved 14-story scope is much larger. | Deliberate owner decision. Deterministic mode and the scenario suite keep a reviewable result available early (from S02). |
+| R-02 | Power Automate live integration needs a Microsoft tenant, a suitable licence, and an HTTP-triggered flow. | Simulator with the same contract (PA-03). Live claims only with E4 evidence (PA-04). Because G10 is blocking for full production-ready acceptance, missing live evidence limits the project to deterministic milestone releases. |
+| R-03 | Vertex AI and GCP resources cost money and need credentials. | Live mode opt-in with budgets and expiry (DM-02, COST-01). No resources without owner approval (DEP-06). |
+| R-04 | Deterministic fixtures can drift from live provider behavior. | Shared port contract tests. Evaluation report separates deterministic and live results. |
+| R-05 | Durable workflow state is implemented in the application, not by a managed engine. | Concentrated in S04 with crash, concurrency, and replay tests. |
+| R-06 | Full production-ready acceptance needs live-provider (G10) and deployed-operation (G11) verification. These need owner approval, credentials, cloud spend, and a Power Automate tenant. | Owner decides before S09, S10, and S14. Without them the best release is a deterministic milestone, labeled as such. |
+| R-07 | The course transcription is not source-verified against the original PNG. | Q-01 stays open. The owner supplies the PNG, it is preserved unmodified, and any discrepancy is reported to the owner. |
+
+## Open questions and deferred decisions
+
+| ID | Question | State |
+|---|---|---|
+| Q-01 | The course source reached the Builder as an owner-pasted screenshot and is transcribed in `docs/REQUIREMENTS.md` section 1. It is **not** independently source-verified, and the original PNG is not in the repository. Please supply the original PNG so it is preserved unmodified as authoritative source evidence (for example under `docs/source/`, outside the S01 write list), then the transcription is compared with it and any discrepancy is reported. | **Open** until the original evidence is in the repository and compared |
+| Q-02 | Numeric thresholds for evaluation and SLOs are not in the course source. Confirm they are set in S12 as project targets for owner approval. | Open, decided in S12 |
+| Q-03 | Is a Microsoft tenant with Power Automate (including the HTTP trigger) available for E4 evidence? If not, PA-04 is Not met and the release is a deterministic milestone only. | **Deferred to S09** (owner decision, 2026-11-11) |
+| Q-04 | Should any action class ever be pre-approved by policy? | **Deferred to S08.** Strict HITL stays the default, compensation included. Any change needs the owner's decision and a superseding ADR. |
+| Q-05 | Proposed technology choices are not owner-approved implementation choices: SQLite for the local store, Cloud SQL for PostgreSQL with pgvector, Terraform, an HTTP API framework, Secret Manager, **Cloud Run, Artifact Registry, and Cloud Trace / Monitoring / Logging**. Each is confirmed or replaced in S02, S04, S05, S10, or S14. Please confirm that approach, or approve specific choices now. | Open |
+| Q-06 | Which authoritative system of record supplies the live tenant resource inventory (ARCHITECTURE.md section 4.2)? No provider implementation is assumed. | Open, decided before S10 (no live dispatch without a validated source) |
+
+## Owner decisions recorded 2026-11-11
+
+The eight decisions quoted in `docs/REQUIREMENTS.md` section 2.2 are reflected in the documents: G10 and G11 are blocking for full production-ready acceptance, deterministic milestones need limited evidence labels, every external side effect including compensation needs independent human approval, the original course PNG is to be preserved when supplied, C1 to C12 are corrected without expanding scope, and Q-03 and Q-04 stay deferred to S09 and S08.
