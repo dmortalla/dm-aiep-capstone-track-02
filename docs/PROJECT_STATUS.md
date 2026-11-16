@@ -1,6 +1,6 @@
 # Project Status
 
-Last updated: 2026-11-12, S01 candidate revision 3 (corrections C1 to C12, final review conditions R-1 to R-6, two architecture infographics, and low-severity corrections applied), S01 architecture baseline accepted by the owner on 2026-11-12 (see Acceptance record below). Not yet committed.
+Historical S01 status (2026-11-12): S01 candidate revision 3 (corrections C1 to C12, final review conditions R-1 to R-6, two architecture infographics, and low-severity corrections applied), S01 architecture baseline accepted by the owner on 2026-11-12 (see Acceptance record below). Not yet committed.
 
 ## Acceptance record
 
@@ -10,13 +10,17 @@ Last updated: 2026-11-12, S01 candidate revision 3 (corrections C1 to C12, final
 - **Evidence class.** This record is supplied conversation evidence. It is not independently verified repository history and it is not a signed acceptance artifact. The S01 files are untracked and uncommitted.
 - **Not claimed.** No runtime implementation, no deployment, no live run, and no Verified requirement. S02 has not started. All earlier evidence limitations remain, including unverified Mermaid rendering and Q-01 to Q-06.
 
+## S02 candidate update (2026-11-15)
+
+S02 implementation is in progress and pending independent review. It provides a minimal deterministic fixture and contract foundation; it does not implement later-story functionality. Local dependency vulnerability scanning is blocked pending network authorization. No requirement is marked Verified. The acceptance record above describes the S01 state when recorded.
+
 ## Summary
 
 | Item | State |
 |---|---|
-| Current story | S01 Engineering contract and documentation, **architecture baseline accepted by the owner 2026-11-12, documentation not yet committed** |
-| Baseline | `main` at `ae4ee4784d917367701a2579bc6b6d220ee4219f` |
-| Application code | None. No application runtime implementation is claimed. |
+| Current story | S02 Typed contracts and deterministic runtime, in progress; S01 baseline accepted by the owner on 2026-11-12 |
+| Baseline | `main` at `eeb6f2f9689533edbb7e1db7f731b512ca193781` |
+| Application code | S02 deterministic foundation candidate only. |
 | Infrastructure or cloud resources | None. No cloud deployment is claimed. |
 | Architecture infographics (E0) | Two created: `docs/diagrams/enterprise-agentic-operations-platform.png` and `docs/diagrams/security-trust-boundaries-human-approval.png`. Reported by the owner on 2026-11-12 as independently visually reviewed (the Reviewer's record is not in this repository). Reproducibility check (`python3 docs/diagrams/generate_infographics.py --check`) passed. Reference design, not deployed. |
 | Mermaid diagrams | Supplementary source. **Rendering is unverified**: no renderer was available and none was installed. |
@@ -25,7 +29,7 @@ Last updated: 2026-11-12, S01 candidate revision 3 (corrections C1 to C12, final
 | Requirements Verified | 0 |
 | Remote repository | None configured in `.git/config` |
 | ADR status | All 12 Accepted on 2026-11-12 by explicit owner authorization. Technologies marked proposed in the ADRs stay proposed implementation choices (Q-05). |
-| S02 | Not started |
+| S02 | In progress; pending independent review and owner acceptance |
 | Possible release class today | None. Only a deterministic milestone could ever be released before S14, and only with limited evidence labels (DEFINITION_OF_DONE.md). |
 | Original course PNG in repository | No. The course text is an owner-supplied transcription that is not independently source-verified. |
 
@@ -33,8 +37,8 @@ Last updated: 2026-11-12, S01 candidate revision 3 (corrections C1 to C12, final
 
 | Story | Status |
 |---|---|
-| S01 Engineering contract and documentation | Accepted by the owner 2026-11-12. Documentation not yet committed. No runtime implementation. |
-| S02 Typed contracts and deterministic runtime | Planned |
+| S01 Engineering contract and documentation | Accepted by the owner 2026-11-12. |
+| S02 Typed contracts and deterministic runtime | In progress |
 | S03 Identity, tenant isolation, RBAC, authorization | Planned |
 | S04 Durable workflow state and idempotency | Planned |
 | S05 Production RAG | Planned |

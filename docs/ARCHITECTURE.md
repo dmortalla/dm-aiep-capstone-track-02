@@ -1,6 +1,6 @@
 # Architecture: Track 2, Enterprise Agentic Operations Platform
 
-Status: S01 architecture baseline, accepted by the owner on 2026-11-12 (all 12 ADRs Accepted). Evidence class E0. Nothing described here is implemented yet. This document is Builder-authored detail within the owner-approved direction (REQUIREMENTS.md section 2.1). Technology choices marked **proposed** are not owner-approved implementation choices. They are confirmed or replaced in the story named, and a change to an owner-approved direction needs the owner's approval and a superseding ADR. A change to an accepted ADR needs a superseding ADR approved by the owner.
+Status: S01 architecture baseline, accepted by the owner on 2026-11-12 (all 12 ADRs Accepted). Evidence class E0. S02 implements a minimal deterministic contract and fixture candidate; the broader architecture remains planned. This document is Builder-authored detail within the owner-approved direction (REQUIREMENTS.md section 2.1). Technology choices marked **proposed** are not owner-approved implementation choices. They are confirmed or replaced in the story named, and a change to an owner-approved direction needs the owner's approval and a superseding ADR. A change to an accepted ADR needs a superseding ADR approved by the owner.
 
 Course scope: Module 11 Track 2, "AI Operations Automation Platform (Power Automate + agents)". Requirements are in [REQUIREMENTS.md](REQUIREMENTS.md). Decisions are in [adr/](adr/).
 

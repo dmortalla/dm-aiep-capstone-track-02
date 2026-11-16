@@ -1,0 +1,23 @@
+name: S02 checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv run --no-sync ruff check src tests scripts
+      - run: uv run --no-sync ruff format --check src tests scripts
+      - run: uv run --no-sync mypy src tests scripts
+      - run: uv run --no-sync pytest --basetemp tests/.tmp
+      - run: uv run --no-sync python -m compileall -q src tests
+      - run: uv run --no-sync python -m pip_audit --locked .
+      - run: uv run --no-sync python scripts/check_secrets.py
