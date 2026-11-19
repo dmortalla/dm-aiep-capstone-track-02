@@ -1,8 +1,10 @@
 """Regression coverage for secret scan scope and failure handling."""
 
 import json
+import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,6 +12,24 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 import check_secrets
+
+
+@pytest.fixture(scope="session", autouse=True)
+def clean_repository_test_artifacts(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[None]:
+    """Remove pytest-owned artifacts before the subsequent root secret scan."""
+    expected = Path(__file__).resolve().parents[1] / "tests" / ".tmp"
+    base = tmp_path_factory.getbasetemp()
+    if base.is_symlink() or base.is_junction() or base.resolve() != expected:
+        raise RuntimeError("Run tests with --basetemp tests/.tmp")
+    try:
+        yield
+    finally:
+        # rmtree removes contained links without traversing their targets.
+        if base.is_symlink() or base.is_junction() or base.resolve() != expected:
+            raise RuntimeError("Unsafe pytest temporary directory")
+        shutil.rmtree(base)
 
 
 def test_git_inventory_keeps_tracked_and_new_files_and_excludes_generated(
@@ -48,10 +68,15 @@ def test_real_git_inventory_includes_new_source_and_excludes_cache(
     new.write_text("placeholder", encoding="utf-8")
     cache.write_text("placeholder", encoding="utf-8")
     try:
-        paths = check_secrets.repository_files(root)
-        assert Path("scripts/check_secrets.py") in paths
-        assert new.relative_to(root) in paths
-        assert cache.relative_to(root) not in paths
+        # Git lists paths relative to its working directory. Restrict each
+        # inventory to the relevant subtree so pytest's sibling *current links
+        # cannot contaminate this test; scanner link rejection is unchanged.
+        assert Path("check_secrets.py") in check_secrets.repository_files(
+            root / "scripts"
+        )
+        paths = check_secrets.repository_files(tmp_path)
+        assert new.relative_to(tmp_path) in paths
+        assert cache.relative_to(tmp_path) not in paths
     finally:
         new.unlink(missing_ok=True)
         cache.unlink(missing_ok=True)
