@@ -14,6 +14,10 @@ Historical S01 status (2026-11-12): S01 candidate revision 3 (corrections C1 to 
 
 S02 implementation is in progress and pending independent review. It provides a minimal deterministic fixture and contract foundation; it does not implement later-story functionality. Local dependency vulnerability scanning is blocked pending network authorization. No requirement is marked Verified. The acceptance record above describes the S01 state when recorded.
 
+## S03 chunk 1 candidate update (2026-11-19)
+
+S03 chunk 1 (identity, tenant isolation, RBAC, central authorization, agent and service authority limits, stdlib WSGI API boundary with input limits, deterministic fixture inventory, and a no-key demonstration) is implemented as a candidate on baseline `2a9855876f5a23b3522770dfe27851f977162ebf`, pending independent review. Fixture identities are local-profile reviewer identities only; no live identity provider exists and live mode stays refused. The HTTP layer uses the Python standard library (WSGI) with no new dependency; the framework choice in Q-05 remains open. Chunk 2 (separation-of-duties acceptance, authorization audit evidence, expanded adversarial and integration verification) has not started. No requirement is marked Verified.
+
 ## Summary
 
 | Item | State |
@@ -39,7 +43,7 @@ S02 implementation is in progress and pending independent review. It provides a 
 |---|---|
 | S01 Engineering contract and documentation | Accepted by the owner 2026-11-12. |
 | S02 Typed contracts and deterministic runtime | In progress |
-| S03 Identity, tenant isolation, RBAC, authorization | Planned |
+| S03 Identity, tenant isolation, RBAC, authorization | In progress (chunk 1 candidate, pending review) |
 | S04 Durable workflow state and idempotency | Planned |
 | S05 Production RAG | Planned |
 | S06 Tool harness and MCP security | Planned |
