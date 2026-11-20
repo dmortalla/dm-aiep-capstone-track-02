@@ -109,6 +109,22 @@ class RoleDirectory(Protocol):
         """Record a role assignment that the authorizer already allowed."""
         ...
 
+    def grant_if_current(
+        self,
+        principal_id: str,
+        tenant_id: str,
+        role: str,
+        *,
+        actor_id: str,
+        actor_roles: frozenset[str],
+    ) -> bool:
+        """Atomically check actor roles and subject conflicts, then grant.
+
+        Return false on a failed precondition. False or an exception leaves
+        the directory unchanged.
+        """
+        ...
+
 
 class ResourceInventory(Protocol):
     """Tenant-filtered authoritative resource inventory lookup."""
@@ -127,4 +143,37 @@ class WorkflowReader(Protocol):
 
     def list_for_tenant(self, tenant_id: str) -> Sequence[WorkflowRecord]:
         """Return the tenant's workflow records."""
+        ...
+
+
+@dataclass(frozen=True)
+class WorkflowParticipation:
+    """Application-owned record of who has touched a workflow (FR-05).
+
+    Used only to enforce approver independence. It never grants authority.
+
+    Attributes:
+        workflow_id: Workflow identifier.
+        tenant_id: Owning tenant.
+        submitted_by: Principal that submitted the signal (human or machine).
+        triggered_by: Humans who manually triggered or re-triggered it.
+        plan_editors: Humans who edited its plan.
+        valid_until: Authority-source expiry for the participation snapshot.
+    """
+
+    workflow_id: str
+    tenant_id: str
+    submitted_by: str
+    triggered_by: tuple[str, ...]
+    plan_editors: tuple[str, ...]
+    valid_until: datetime
+
+
+class WorkflowParticipationSource(Protocol):
+    """Tenant-filtered workflow participation reads."""
+
+    def participation(
+        self, tenant_id: str, workflow_id: str
+    ) -> Sequence[WorkflowParticipation]:
+        """Return the tenant's participation records for the workflow."""
         ...

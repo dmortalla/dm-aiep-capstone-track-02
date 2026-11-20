@@ -52,21 +52,21 @@ Owner = the story that must deliver the acceptance test. Contributing = stories 
 | FR-02 | CR-T1, CR-T2, CR-T3, AD-01, AD-05, AD-08 | ADR-006, ADR-007 | S07 | S05, S06 | AT-FR-02 | E2 | Planned |
 | FR-03 | CR-T2, AD-01, AD-05, AD-07 | ADR-004, ADR-006 | S07 | S02 | AT-FR-03 | E2 | Planned |
 | FR-04 | CR-T7, AD-05, AD-06, AD-07 | ADR-004, ADR-005 | S08 | S03, S07 | AT-FR-04 | E2 | Planned |
-| FR-05 | CR-T7, AD-01, AD-03, AD-06 | ADR-005, ADR-002, ADR-003 | S08 | S03, S11 | AT-FR-05 | E2 | Planned |
+| FR-05 | CR-T7, AD-01, AD-03, AD-06 | ADR-005, ADR-002, ADR-003 | S08 | S03, S11 | AT-FR-05 | E2 | Planned (S03 contribution implemented: approver role, tenant, machine-principal refusal, and independence eligibility; approval binding and recording remain S08) |
 | FR-06 | CR-TRK2, AD-01, AD-03, AD-10 | ADR-002, ADR-003 | S09 | S04 | AT-FR-06 | E2 (sim), E4 (PA) | Planned |
 | FR-07 | AD-01, AD-10 | ADR-003, ADR-002 | S11 | S07 | AT-FR-07 | E2 | Planned |
-| FR-08 | CR-T7, AD-06 | ADR-003, ADR-005 | S04 | S03 | AT-FR-08 | E2 | Planned |
+| FR-08 | CR-T7, AD-06 | ADR-003, ADR-005 | S04 | S03 | AT-FR-08 | E2 | Planned (S03 contribution implemented: in-process append-only authorization audit; durable audit of all transitions remains S04) |
 | FR-09 | CR-D1, CR-D5, AD-12 | ADR-011 | S13 | — | AT-FR-09 | E3 | Planned |
 | FR-10 | CR-D1, CR-D3, CR-D6, AD-13 | ADR-009 | S02 (runner), S14 (full suite) | S03 to S13 | AT-FR-10 | E3 | Planned |
-| SEC-01 | CR-T7, AD-06 | ADR-005 | S03 | — | AT-SEC-01 | E2 | In progress (S03 chunk 1 candidate) |
-| SEC-02 | CR-T7, AD-06 | ADR-005 | S03 | S04, S05, S08, S09, S10, S11 | AT-SEC-02 | E2 | In progress (S03 slice, chunk 1 candidate) |
-| SEC-03 | CR-T7, AD-06 | ADR-005 | S03 | — | AT-SEC-03 | E2 | In progress (S03 chunk 1 candidate) |
-| SEC-04 | CR-T7, AD-03, AD-06, AD-07 | ADR-004, ADR-005 | S03 (a), S07 (b), S08 (c), S09 (d) | — | AT-SEC-04a to AT-SEC-04d | E2 | In progress (slice a, S03 chunk 1 candidate) |
+| SEC-01 | CR-T7, AD-06 | ADR-005 | S03 | — | AT-SEC-01 | E2 | Implemented (S03 chunks 1 and 2; pending independent review) |
+| SEC-02 | CR-T7, AD-06 | ADR-005 | S03 | S04, S05, S08, S09, S10, S11 | AT-SEC-02 | E2 | Implemented (S03 slice incl. tenant-filtered audit reads; later slices planned) |
+| SEC-03 | CR-T7, AD-06 | ADR-005 | S03 | — | AT-SEC-03 | E2 | Implemented (S03 chunks 1 and 2, incl. admin/approver separation of duties; pending independent review) |
+| SEC-04 | CR-T7, AD-03, AD-06, AD-07 | ADR-004, ADR-005 | S03 (a), S07 (b), S08 (c), S09 (d) | — | AT-SEC-04a to AT-SEC-04d | E2 | Implemented (slice a only; slices b to d planned) |
 | SEC-05 | CR-T1, CR-T2, CR-T7, AD-07, AD-08 | ADR-004, ADR-007, ADR-008 | S06 | S05, S07 | AT-SEC-05 | E2 | Planned |
 | SEC-06 | CR-T7, AD-14 | ADR-009, ADR-012 | S02 (a) | S10, S12 (b), S13 (c), S14 (d) | AT-SEC-06a to AT-SEC-06d | E1, E2 | Planned |
 | SEC-07 | CR-T7, AD-11 | ADR-010 | S12 | — | AT-SEC-07 | E2 | Planned |
 | SEC-08 | CR-T6, CR-T7, AD-15 | ADR-012 | S02 | S14 | AT-SEC-08 | E1 | Planned |
-| SEC-09 | CR-T7, AD-09 | ADR-005, ADR-006 | S03 | S06 | AT-SEC-09 | E2 | In progress (S03 API slice, chunk 1 candidate) |
+| SEC-09 | CR-T7, AD-09 | ADR-005, ADR-006 | S03 | S06 | AT-SEC-09 | E2 | Implemented (S03 API slice; tool input limits in S06) |
 | REL-01 | AD-04, AD-10 | ADR-003 | S04 | — | AT-REL-01 | E2 | Planned |
 | REL-02 | AD-01, AD-04 | ADR-003 | S04 | — | AT-REL-02 | E2 | Planned |
 | REL-03 | AD-10 | ADR-003 | S04 | S09 | AT-REL-03 | E2 | Planned |
@@ -113,7 +113,7 @@ Owner = the story that must deliver the acceptance test. Contributing = stories 
 | GOV-02 | CR-D2 | All | S01 (design), S14 (conformance) | — | AT-GOV-02 | E0, E3 | Planned |
 | GOV-03 | CR-D5 | ADR-011 | S14 | S13 | AT-GOV-03 | E3 | Planned |
 | GOV-04 | CR-D6 | ADR-012 | S14 | — | AT-GOV-04 | E3 | Planned |
-| GOV-05 | CR-T7, AD-06 | ADR-005, ADR-003 | S04 | S03 | AT-GOV-05 | E2 | Planned |
+| GOV-05 | CR-T7, AD-06 | ADR-005, ADR-003 | S04 | S03 | AT-GOV-05 | E2 | Planned (S03 contribution implemented: only an unconflicted human admin reads its own tenant's authorization audit; retention policy remains S04) |
 
 ### 3.1 Sliced requirements and scenarios
 

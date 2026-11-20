@@ -118,7 +118,13 @@ def test_at_sec_01_identity_provider_outage_is_503() -> None:
         profile=DeploymentProfile.LOCAL,
         clock=fixture_clock,
     )
-    app = ApiApp(verifier, rt.operations, mode=Mode.DETERMINISTIC, clock=fixture_clock)
+    app = ApiApp(
+        verifier,
+        rt.operations,
+        mode=Mode.DETERMINISTIC,
+        clock=fixture_clock,
+        audit=rt.audit,
+    )
     status, _, payload = call(app, "GET", "/v1/workflows", "alice")
     assert (status, payload["error"]) == (503, "authentication_unavailable")
     assert "canary" not in json.dumps(payload)
@@ -443,6 +449,8 @@ def test_demo_exercises_real_decisions_and_is_reproducible(
         "allow_human_operator_read",
         "allow_service_target_check",
         "allow_bounded_admin_grant",
+        "allow_independent_approver",
+        "allow_admin_audit_read",
     }
     assert results["deny_cross_tenant_read"]["reason"] == "resource_not_found"
     assert results["deny_agent_self_authorization"]["reason"] == "human_only_operation"

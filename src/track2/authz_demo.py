@@ -125,6 +125,72 @@ CASES: tuple[DemoCase, ...] = (
         "An unknown role grants nothing",
         "GET", "/v1/workflows", _FIXTURE + "nora", None, 403,
     ),
+    # S03 chunk 2: separation of duties and approval authority (eligibility
+    # only; recording and binding an approval is S08).
+    DemoCase(
+        "allow_independent_approver",
+        "Approver who never touched wf-a-001 has approval authority",
+        "POST", "/v1/approval-eligibility", _FIXTURE + "avery",
+        {"workflow_id": "wf-a-001"}, 200,
+    ),
+    DemoCase(
+        "deny_submitter_approval",
+        "Approver who submitted wf-a-002 cannot approve it",
+        "POST", "/v1/approval-eligibility", _FIXTURE + "avery",
+        {"workflow_id": "wf-a-002"}, 403,
+    ),
+    DemoCase(
+        "deny_plan_editor_approval",
+        "Approver who edited the wf-a-001 plan cannot approve it",
+        "POST", "/v1/approval-eligibility", _FIXTURE + "ari",
+        {"workflow_id": "wf-a-001"}, 403,
+    ),
+    DemoCase(
+        "deny_role_manipulated_approval",
+        "Granting approver to wf-a-001's trigger does not make it independent",
+        "POST", "/v1/approval-eligibility", _FIXTURE + "vera",
+        {"workflow_id": "wf-a-001"}, 403,
+    ),
+    DemoCase(
+        "deny_admin_approval",
+        "Administrator holds no approval authority",
+        "POST", "/v1/approval-eligibility", _FIXTURE + "adam",
+        {"workflow_id": "wf-a-001"}, 403,
+    ),
+    DemoCase(
+        "deny_conflicting_duties",
+        "Principal holding both admin and approver is refused (SoD)",
+        "POST", "/v1/approval-eligibility", _FIXTURE + "abel",
+        {"workflow_id": "wf-a-001"}, 403,
+    ),
+    DemoCase(
+        "deny_grant_approver_to_admin",
+        "Admin cannot give approver to another admin (SoD)",
+        "POST", "/v1/role-assignments", _FIXTURE + "adam",
+        {"subject_principal_id": "ada", "role": "approver"}, 403,
+    ),
+    DemoCase(
+        "deny_service_approval",
+        "Service identity cannot hold approval authority",
+        "POST", "/v1/approval-eligibility", _FIXTURE + "svc-worker-a",
+        {"workflow_id": "wf-a-001"}, 403,
+    ),
+    DemoCase(
+        "deny_cross_tenant_approval",
+        "Tenant B approver cannot approve a tenant A workflow",
+        "POST", "/v1/approval-eligibility", _FIXTURE + "bree",
+        {"workflow_id": "wf-a-001"}, 404,
+    ),
+    DemoCase(
+        "deny_viewer_audit_read",
+        "Only admins read tenant audit (GOV-05)",
+        "GET", "/v1/audit", _FIXTURE + "alice", None, 403,
+    ),
+    DemoCase(
+        "allow_admin_audit_read",
+        "Admin reads its own tenant's sanitized audit trail",
+        "GET", "/v1/audit", _FIXTURE + "adam", None, 200,
+    ),
 )  # fmt: skip
 
 
@@ -182,6 +248,11 @@ def run(output: Path) -> bool:
             }
         )
     passed = all(item["matched_expectation"] for item in results)
+    audit = [record.as_evidence() for record in runtime.audit.records()]
+    stages = {
+        stage: sum(1 for record in audit if record["stage"] == stage)
+        for stage in ("authorization_decision", "request_rejected")
+    }
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(
         json.dumps(
@@ -191,6 +262,8 @@ def run(output: Path) -> bool:
                 "identity": "deterministic local fixture identities, not live",
                 "evidence_class": "E2 deterministic (not live, not deployed)",
                 "results": results,
+                "audit_summary": stages,
+                "audit": audit,
             },
             indent=2,
         )
@@ -199,19 +272,25 @@ def run(output: Path) -> bool:
     )
     print(f"mode={runtime.mode} profile={runtime.profile} identity=local-fixture")
     print(
-        f"{'case':32} {'http':>4} {'decision':11} {'reason':26} "
+        f"{'case':32} {'http':>4} {'decision':11} {'reason':30} "
         f"{'principal':14} {'tenant':9} operation"
     )
     for item in results:
         print(
             f"{item['case']!s:32} {item['http_status']!s:>4} "
-            f"{item['decision']!s:11} {item['reason']!s:26} "
+            f"{item['decision']!s:11} {item['reason']!s:30} "
             f"{item['principal'] or '-'!s:14} {item['tenant'] or '-'!s:9} "
             f"{item['operation'] or '-'}"
         )
     print(
         "NOT_REACHED means the request was refused at the authentication or "
         "input boundary before any authorization decision or operation ran."
+    )
+    print(
+        f"audit records={len(audit)} "
+        f"authorization_decision={stages['authorization_decision']} "
+        f"request_rejected={stages['request_rejected']} "
+        "(full sanitized records in the results file)"
     )
     print(f"overall={'PASS' if passed else 'FAIL'} ({len(results)} cases)")
     return passed

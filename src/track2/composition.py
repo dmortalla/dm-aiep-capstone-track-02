@@ -6,6 +6,7 @@ from track2.adapters.deterministic import EnvironmentSecrets, FixtureModel
 from track2.adapters.fixture_security import (
     FIXTURE_ISSUER,
     FixtureIdentityProvider,
+    FixtureParticipationSource,
     FixturePolicySource,
     FixturePrincipalDirectory,
     FixtureResourceInventory,
@@ -14,6 +15,7 @@ from track2.adapters.fixture_security import (
     fixture_clock,
 )
 from track2.api import ApiApp
+from track2.audit import AuthorizationAuditLog
 from track2.authorization import Authorizer
 from track2.contracts import Mode
 from track2.identity import Clock, DeploymentProfile, IdentityVerifier, ProfileError
@@ -51,6 +53,7 @@ class SecurityRuntime:
     operations: SecureOperations
     api: ApiApp
     roles: RoleDirectory
+    audit: AuthorizationAuditLog
 
 
 def compose_security(
@@ -70,7 +73,8 @@ def compose_security(
         mode: Execution mode; only deterministic is implemented.
         profile: Deployment profile; fixture identities require ``LOCAL``.
         clock: Time source; defaults to the fixed fixture clock.
-        on_decision: Optional observer for every authorization decision.
+        on_decision: Optional observer for every authorization decision. It
+            runs after the decision is recorded in the audit log.
 
     Returns:
         The composed security runtime with fresh fixture state.
@@ -101,10 +105,19 @@ def compose_security(
         workflows=workflows,
         inventory=FixtureResourceInventory(),
         policy=FixturePolicySource(),
+        participation=FixtureParticipationSource(),
         clock=now,
     )
+    audit = AuthorizationAuditLog(mode)
+
     operations = SecureOperations(
-        authorizer, workflows=workflows, roles=roles, on_decision=on_decision
+        authorizer,
+        workflows=workflows,
+        roles=roles,
+        on_decision=on_decision,
+        audit=audit,
     )
-    api = ApiApp(verifier, operations, mode=mode, clock=now)
-    return SecurityRuntime(mode, profile, verifier, authorizer, operations, api, roles)
+    api = ApiApp(verifier, operations, mode=mode, clock=now, audit=audit)
+    return SecurityRuntime(
+        mode, profile, verifier, authorizer, operations, api, roles, audit
+    )

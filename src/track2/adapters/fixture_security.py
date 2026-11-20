@@ -11,11 +11,17 @@ caller, assigns kind and tenant.
 import hmac
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from threading import Lock
 from types import MappingProxyType
 
-from track2.authorization import PolicyState, TargetScope
+from track2.authorization import PolicyState, TargetScope, has_sod_conflict
 from track2.contracts import WorkflowRecord
-from track2.ports import IdentityAssertion, InventoryRecord, PrincipalRecord
+from track2.ports import (
+    IdentityAssertion,
+    InventoryRecord,
+    PrincipalRecord,
+    WorkflowParticipation,
+)
 
 FIXTURE_ISSUER = "track2-local-fixture"
 FIXTURE_NOW = datetime(2026, 11, 19, 12, 0, tzinfo=UTC)
@@ -48,6 +54,14 @@ _PRINCIPALS: Mapping[str, tuple[str, str, bool, tuple[str, ...]]] = MappingProxy
         "svc-agent-a": ("service", TENANT_A, True, ("agent_runtime",)),
         "svc-callback-a": ("service", TENANT_A, True, ("integration_callback",)),
         "svc-misrole-a": ("service", TENANT_A, True, ("admin",)),
+        # S03 chunk 2: an independent approver, an admin-only principal, a
+        # principal misconfigured out of band with conflicting duties, and the
+        # machine signal source that submitted wf-a-001.
+        "ari": ("human", TENANT_A, True, ("approver",)),
+        "ada": ("human", TENANT_A, True, ("admin",)),
+        "abel": ("human", TENANT_A, True, ("admin", "approver")),
+        "bree": ("human", TENANT_B, True, ("approver",)),
+        "svc-signal-a": ("service", TENANT_A, True, ("signal_source",)),
     }
 )
 
@@ -121,9 +135,10 @@ class FixturePrincipalDirectory:
 
 
 class FixtureRoleDirectory:
-    """Mutable, per-composition copy of fixture role assignments."""
+    """Mutable, per-composition, lock-protected copy of fixture role assignments."""
 
     def __init__(self) -> None:
+        self._lock = Lock()
         self._roles: dict[tuple[str, str], list[str]] = {
             (principal_id, tenant): list(roles)
             for principal_id, (_, tenant, _, roles) in _PRINCIPALS.items()
@@ -131,19 +146,45 @@ class FixtureRoleDirectory:
 
     def roles_for(self, principal_id: str, tenant_id: str) -> Sequence[str]:
         """Return a copy of the raw roles held in the tenant."""
-        return tuple(self._roles.get((principal_id, tenant_id), ()))
+        with self._lock:
+            return tuple(self._roles.get((principal_id, tenant_id), ()))
 
     def grant(self, principal_id: str, tenant_id: str, role: str) -> None:
         """Record an already-authorized grant (idempotent)."""
-        held = self._roles.setdefault((principal_id, tenant_id), [])
+        with self._lock:
+            if not self._grant_locked(principal_id, tenant_id, role):
+                raise ValueError("Conflicting fixture role assignment")
+
+    def grant_if_current(
+        self,
+        principal_id: str,
+        tenant_id: str,
+        role: str,
+        *,
+        actor_id: str,
+        actor_roles: frozenset[str],
+    ) -> bool:
+        """Check commit preconditions and write under the same lock."""
+        with self._lock:
+            if frozenset(self._roles.get((actor_id, tenant_id), ())) != actor_roles:
+                return False
+            return self._grant_locked(principal_id, tenant_id, role)
+
+    def _grant_locked(self, principal_id: str, tenant_id: str, role: str) -> bool:
+        key = (principal_id, tenant_id)
+        held = self._roles.get(key, [])
+        if has_sod_conflict(frozenset(held) | {role}):
+            return False
         if role not in held:
-            held.append(role)
+            self._roles[key] = [*held, role]
+        return True
 
     def revoke(self, principal_id: str, tenant_id: str, role: str) -> None:
         """Remove a role, simulating an authoritative change between calls."""
-        held = self._roles.get((principal_id, tenant_id), [])
-        if role in held:
-            held.remove(role)
+        with self._lock:
+            held = self._roles.get((principal_id, tenant_id), [])
+            if role in held:
+                held.remove(role)
 
 
 _FRESH = FIXTURE_NOW - timedelta(hours=6)
@@ -234,4 +275,46 @@ class FixturePolicySource:
         return PolicyState(
             version=FIXTURE_POLICY_VERSION,
             tenant_scopes=MappingProxyType({TENANT_A: scope, TENANT_B: scope}),
+        )
+
+
+# Who touched each workflow (FR-05 independence). wf-a-001 came from a machine
+# source, was triggered by vera, and its plan was edited by ari. wf-a-002 was
+# submitted by avery. wf-a-corrupt has no participation record (fail closed).
+_PARTICIPATION_VALID_UNTIL = FIXTURE_NOW + timedelta(hours=8)
+_PARTICIPATION: Mapping[str, tuple[WorkflowParticipation, ...]] = MappingProxyType(
+    {
+        TENANT_A: (
+            WorkflowParticipation(
+                "wf-a-001",
+                TENANT_A,
+                "svc-signal-a",
+                ("vera",),
+                ("ari",),
+                _PARTICIPATION_VALID_UNTIL,
+            ),
+            WorkflowParticipation(
+                "wf-a-002", TENANT_A, "avery", (), (), _PARTICIPATION_VALID_UNTIL
+            ),
+        ),
+        TENANT_B: (
+            WorkflowParticipation(
+                "wf-b-001", TENANT_B, "bob", (), (), _PARTICIPATION_VALID_UNTIL
+            ),
+        ),
+    }
+)
+
+
+class FixtureParticipationSource:
+    """Read-only fixture workflow participation, partitioned by tenant."""
+
+    def participation(
+        self, tenant_id: str, workflow_id: str
+    ) -> Sequence[WorkflowParticipation]:
+        """Return the records filed under the tenant for the workflow."""
+        return tuple(
+            record
+            for record in _PARTICIPATION.get(tenant_id, ())
+            if record.workflow_id == workflow_id
         )

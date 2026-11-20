@@ -34,6 +34,8 @@ from track2.ports import (
     PrincipalRecord,
     ResourceInventory,
     RoleDirectory,
+    WorkflowParticipation,
+    WorkflowParticipationSource,
     WorkflowReader,
 )
 
@@ -106,6 +108,15 @@ OUT_OF_BAND_OPERATIONS = frozenset({Operation.LIVE_AUTHORIZATION_MANAGE})
 ASSIGNABLE_ROLES = frozenset({Role.VIEWER, Role.OPERATOR, Role.APPROVER})
 """Roles an admin may grant at runtime. Admin and service roles are not."""
 
+SOD_EXCLUSIVE_ROLES: frozenset[frozenset[Role]] = frozenset(
+    {frozenset({Role.ADMIN, Role.APPROVER})}
+)
+"""Role pairs no principal may hold together (separation of duties).
+
+This is an S03 tightening: whoever administers roles must not also approve,
+so role administration can never be turned into approval authority.
+"""
+
 PERMISSION_MATRIX: Mapping[Role, frozenset[Operation]] = MappingProxyType(
     {
         Role.VIEWER: frozenset({Operation.WORKFLOW_READ, Operation.WORKFLOW_LIST}),
@@ -165,6 +176,9 @@ def check_matrix_invariants(matrix: Mapping[Role, frozenset[Operation]]) -> None
             raise ValueError("Service roles cannot hold human-only operations")
     if Operation.APPROVAL_DECIDE in matrix[Role.ADMIN]:
         raise ValueError("Administrators are bounded and cannot approve")
+    for operations in matrix.values():
+        if {Operation.APPROVAL_DECIDE, Operation.ROLE_ASSIGN} <= operations:
+            raise ValueError("No role may both approve and administer roles")
 
 
 check_matrix_invariants(PERMISSION_MATRIX)
@@ -232,6 +246,9 @@ class Reason(StrEnum):
     VERSION_MISMATCH = "version_mismatch"
     SELF_ASSIGNMENT = "self_assignment"
     PRIVILEGE_ESCALATION = "privilege_escalation"
+    SOD_CONFLICT = "separation_of_duties_conflict"
+    APPROVER_NOT_INDEPENDENT = "approver_not_independent"
+    PARTICIPATION_UNKNOWN = "participation_unknown"
 
 
 @dataclass(frozen=True)
@@ -275,6 +292,7 @@ class Evaluation:
     workflow: WorkflowRecord | None = None
     target: InventoryRecord | None = None
     subject_role: Role | None = None
+    actor_roles: frozenset[str] | None = None
 
 
 class _Denied(Exception):
@@ -360,6 +378,7 @@ class Authorizer:
         workflows: WorkflowReader,
         inventory: ResourceInventory,
         policy: PolicySource,
+        participation: WorkflowParticipationSource,
         clock: Clock,
         max_clock_skew: timedelta = timedelta(minutes=2),
     ) -> None:
@@ -372,6 +391,7 @@ class Authorizer:
             workflows: Tenant-filtered workflow reads.
             inventory: Tenant-filtered resource inventory.
             policy: Policy state source.
+            participation: Workflow participation, for approver independence.
             clock: Injected time source.
             max_clock_skew: Tolerance for inventory timestamps in the future.
         """
@@ -381,6 +401,7 @@ class Authorizer:
         self._workflows = workflows
         self._inventory = inventory
         self._policy = policy
+        self._participation = participation
         self._clock = clock
         self._skew = max_clock_skew
 
@@ -483,7 +504,7 @@ class Authorizer:
             raise _Denied(Reason.OUT_OF_BAND_ONLY)
         if op in HUMAN_ONLY_OPERATIONS and principal.kind is not PrincipalKind.HUMAN:
             raise _Denied(Reason.HUMAN_ONLY_OPERATION)
-        self._check_roles(principal, op)
+        actor_roles = self._check_roles(principal, op)
         if resource is None:
             return Evaluation(context.decision(Effect.ALLOW, Reason.ALLOWED))
         tenant, resource_id = principal.tenant_id, resource.resource_id
@@ -496,6 +517,9 @@ class Authorizer:
             )
             if workflow.workflow_id != resource_id:
                 raise _Denied(Reason.OWNERSHIP_CONFLICT)
+            context.resource_id = workflow.workflow_id
+            if op is Operation.APPROVAL_DECIDE:
+                self._check_independence(principal, resource_id, now)
             allow = context.decision(Effect.ALLOW, Reason.ALLOWED)
             return Evaluation(allow, workflow=workflow)
         if resource.resource_type is ResourceType.TARGET:
@@ -505,7 +529,10 @@ class Authorizer:
                 lambda record: record.owner_tenant_id,
                 tenant,
             )
-            self._check_target(target, resource_id, policy, tenant, now)
+            if target.resource_id != resource_id:
+                raise _Denied(Reason.OWNERSHIP_CONFLICT)
+            context.resource_id = target.resource_id
+            self._check_target(target, policy, tenant, now)
             if expected_version is not None and target.version != expected_version:
                 raise _Denied(Reason.VERSION_MISMATCH)
             context.resource_version = target.version
@@ -513,8 +540,13 @@ class Authorizer:
             return Evaluation(allow, target=target)
         if resource.resource_type is ResourceType.PRINCIPAL:
             role = self._check_role_grant(principal, resource_id, requested_role)
+            context.resource_id = resource_id
             allow = context.decision(Effect.ALLOW, Reason.ALLOWED)
-            return Evaluation(allow, subject_role=role)
+            return Evaluation(
+                allow,
+                subject_role=role,
+                actor_roles=frozenset(r.value for r in actor_roles),
+            )
         raise _Denied(Reason.MALFORMED_CONTEXT)
 
     def _recheck_principal(self, principal: VerifiedPrincipal) -> None:
@@ -530,6 +562,19 @@ class Authorizer:
             or record.kind != principal.kind.value
         ):
             raise _Denied(Reason.UNVERIFIED_PRINCIPAL)
+
+    def grant_actor_is_current(self, principal: VerifiedPrincipal) -> bool:
+        """Recheck identity immediately before committing an audited role grant."""
+        try:
+            if (
+                not self._verifier.is_issued(principal)
+                or aware_now(self._clock) >= principal.expires_at
+            ):
+                return False
+            self._recheck_principal(principal)
+        except ValueError, _Denied:
+            return False
+        return True
 
     @staticmethod
     def _check_shape(
@@ -565,7 +610,9 @@ class Authorizer:
             raise _Denied(Reason.POLICY_UNAVAILABLE) from None
         return _validate_policy(state)
 
-    def _check_roles(self, principal: VerifiedPrincipal, op: Operation) -> None:
+    def _check_roles(
+        self, principal: VerifiedPrincipal, op: Operation
+    ) -> frozenset[Role]:
         try:
             raw = self._roles.roles_for(principal.principal_id, principal.tenant_id)
         except Exception:  # noqa: BLE001 - fail closed. Role source faults fail closed.
@@ -577,16 +624,67 @@ class Authorizer:
         )
         if not raw:
             raise _Denied(Reason.NO_ROLE_IN_TENANT)
-        permitted = False
-        for name in raw:
-            role = _parse_role(name)
-            if role is None:
-                raise _Denied(Reason.UNKNOWN_ROLE)
-            if role not in allowed_kind:
-                raise _Denied(Reason.ROLE_KIND_MISMATCH)
-            permitted = permitted or op in PERMISSION_MATRIX[role]
-        if not permitted:
+        held = _parse_held_roles(raw)
+        if not held <= allowed_kind:
+            raise _Denied(Reason.ROLE_KIND_MISMATCH)
+        if op in HUMAN_ONLY_OPERATIONS and has_sod_conflict(held):
+            raise _Denied(Reason.SOD_CONFLICT)
+        if not any(op in PERMISSION_MATRIX[role] for role in held):
             raise _Denied(Reason.PERMISSION_NOT_GRANTED)
+        return held
+
+    def _check_independence(
+        self, principal: VerifiedPrincipal, workflow_id: str, now: datetime
+    ) -> None:
+        """Deny approval authority to anyone who touched the workflow (FR-05)."""
+        tenant = principal.tenant_id
+        records = self._read(self._participation.participation, tenant, workflow_id)
+        if not isinstance(records, Sequence) or isinstance(records, str):
+            raise _Denied(Reason.AUTHORITY_SOURCE_UNAVAILABLE)
+        if not records:
+            raise _Denied(Reason.PARTICIPATION_UNKNOWN)
+        if len(records) > 1:
+            raise _Denied(Reason.PARTICIPATION_UNKNOWN)
+        record = records[0]
+        if (
+            not isinstance(record, WorkflowParticipation)
+            or record.workflow_id != workflow_id
+            or record.tenant_id != tenant
+            or not is_identifier(record.submitted_by)
+            or not isinstance(record.triggered_by, tuple)
+            or not isinstance(record.plan_editors, tuple)
+            or type(record.valid_until) is not datetime
+            or record.valid_until.utcoffset() is None
+            or not all(
+                is_identifier(name)
+                for name in (*record.triggered_by, *record.plan_editors)
+            )
+        ):
+            raise _Denied(Reason.AUTHORITY_SOURCE_UNAVAILABLE)
+        if now >= record.valid_until:
+            raise _Denied(Reason.PARTICIPATION_UNKNOWN)
+        human_actors = {*record.triggered_by, *record.plan_editors}
+        involved = human_actors | {record.submitted_by}
+        for actor_id in involved:
+            try:
+                actor = self._principals.get(actor_id)
+            except Exception:  # noqa: BLE001 - fail closed on directory faults.
+                raise _Denied(Reason.AUTHORITY_SOURCE_UNAVAILABLE) from None
+            if (
+                not isinstance(actor, PrincipalRecord)
+                or actor.principal_id != actor_id
+                or actor.tenant_id != tenant
+                or (
+                    actor.kind != PrincipalKind.HUMAN.value
+                    and (
+                        actor_id in human_actors
+                        or actor.kind != PrincipalKind.SERVICE.value
+                    )
+                )
+            ):
+                raise _Denied(Reason.AUTHORITY_SOURCE_UNAVAILABLE)
+        if principal.principal_id in involved:
+            raise _Denied(Reason.APPROVER_NOT_INDEPENDENT)
 
     @staticmethod
     def _read(
@@ -600,13 +698,10 @@ class Authorizer:
     def _check_target(
         self,
         target: InventoryRecord,
-        resource_id: str,
         policy: PolicyState,
         tenant_id: str,
         now: datetime,
     ) -> None:
-        if target.resource_id != resource_id:
-            raise _Denied(Reason.OWNERSHIP_CONFLICT)
         if (
             isinstance(target.version, bool)
             or not isinstance(target.version, int)
@@ -660,6 +755,14 @@ class Authorizer:
             raise _Denied(Reason.PRIVILEGE_ESCALATION)
         if subject.kind != PrincipalKind.HUMAN.value:
             raise _Denied(Reason.ROLE_KIND_MISMATCH)
+        try:
+            current = self._roles.roles_for(subject_id, actor.tenant_id)
+        except Exception:  # noqa: BLE001 - fail closed. Role source faults fail closed.
+            raise _Denied(Reason.AUTHORITY_SOURCE_UNAVAILABLE) from None
+        if not isinstance(current, Sequence) or isinstance(current, str):
+            raise _Denied(Reason.AUTHORITY_SOURCE_UNAVAILABLE)
+        if has_sod_conflict(_parse_held_roles(current) | {role}):
+            raise _Denied(Reason.SOD_CONFLICT)
         return role
 
 
@@ -680,8 +783,6 @@ class _Context:
             resource.resource_type, ResourceType
         ):
             self.resource_type = resource.resource_type.value
-            if is_identifier(resource.resource_id):
-                self.resource_id = resource.resource_id
 
     def decision(self, effect: Effect, reason: Reason) -> AuthorizationDecision:
         allowed = effect is Effect.ALLOW and reason is Reason.ALLOWED
@@ -707,6 +808,22 @@ def _parse_operation(value: object) -> Operation | None:
     if isinstance(value, str) and value in {op.value for op in Operation}:
         return Operation(value)
     return None
+
+
+def _parse_held_roles(raw: Sequence[object]) -> frozenset[Role]:
+    """Parse held role names; any unknown name denies (fail closed)."""
+    held: set[Role] = set()
+    for name in raw:
+        role = _parse_role(name)
+        if role is None:
+            raise _Denied(Reason.UNKNOWN_ROLE)
+        held.add(role)
+    return frozenset(held)
+
+
+def has_sod_conflict(held: frozenset[str]) -> bool:
+    """Return whether the role set contains a mutually exclusive pair."""
+    return any(pair <= held for pair in SOD_EXCLUSIVE_ROLES)
 
 
 def _parse_role(value: object) -> Role | None:

@@ -11,6 +11,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from track2.audit import AuthorizationAuditLog, AuthorizationAuditRecord
 from track2.authorization import (
     AuthorizationDecision,
     Authorizer,
@@ -34,8 +35,8 @@ class AccessDenied(Exception):
         self.decision = decision
 
 
-class OperationUnavailable(Exception):
-    """A dependency failed after authorization; nothing was changed."""
+class OperationUnavailable(RuntimeError):
+    """A required source, audit write, or state operation was unavailable."""
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,19 @@ class TargetView:
     resource_type: str
     environment: str
     version: int
+
+
+@dataclass(frozen=True)
+class ApprovalAuthority:
+    """Confirms a principal may decide approvals for one workflow.
+
+    This is an eligibility result only. It records no approval; binding an
+    approval to a plan hash, version, target, action, and expiry is S08.
+    """
+
+    workflow_id: str
+    tenant_id: str
+    principal_id: str
 
 
 @dataclass(frozen=True)
@@ -66,6 +80,7 @@ class SecureOperations:
         *,
         workflows: WorkflowReader,
         roles: RoleDirectory,
+        audit: AuthorizationAuditLog,
         on_decision: DecisionSink | None = None,
     ) -> None:
         """Create the boundary.
@@ -76,11 +91,13 @@ class SecureOperations:
             roles: Role directory written only after an ``ALLOW``.
             on_decision: Optional observer called with every decision before
                 any side effect. If it raises, the operation does not proceed.
+            audit: Required audit log for decisions and tenant reads.
         """
         self._authorizer = authorizer
         self._workflows = workflows
         self._roles = roles
         self._on_decision = on_decision
+        self._audit = audit
 
     def read_workflow(
         self, principal: VerifiedPrincipal, workflow_id: str
@@ -199,13 +216,77 @@ class SecureOperations:
         )
         granted = evaluation.subject_role
         tenant = evaluation.decision.tenant_id
-        if granted is None or tenant is None:
+        actor_id = evaluation.decision.principal_id
+        actor_roles = evaluation.actor_roles
+        if granted is None or tenant is None or actor_id is None or actor_roles is None:
             raise OperationUnavailable("Authorized grant missing")
         try:
-            self._roles.grant(subject_principal_id, tenant, granted.value)
+            if not self._authorizer.grant_actor_is_current(actor):
+                raise OperationUnavailable("Role grant actor changed")
+            recorded = self._roles.grant_if_current(
+                subject_principal_id,
+                tenant,
+                granted.value,
+                actor_id=actor_id,
+                actor_roles=actor_roles,
+            )
+        except OperationUnavailable:
+            raise
         except Exception:  # noqa: BLE001 - fail closed. Write faults fail closed, without detail.
             raise OperationUnavailable("Role directory unavailable") from None
+        if not recorded:
+            raise OperationUnavailable("Role grant preconditions changed")
         return RoleGrant(tenant, subject_principal_id, granted.value)
+
+    def check_approval_authority(
+        self, principal: VerifiedPrincipal, workflow_id: str
+    ) -> ApprovalAuthority:
+        """Check that the caller may decide approvals for a workflow.
+
+        The caller must be a human approver in the workflow's tenant, hold no
+        separation-of-duties conflicting role, and be independent of the
+        workflow's submitter, triggers, and plan editors (FR-05).
+
+        Args:
+            principal: The verified caller.
+            workflow_id: Caller-named workflow identifier.
+
+        Returns:
+            The eligibility result.
+
+        Raises:
+            AccessDenied: If the caller lacks approval authority.
+        """
+        evaluation = self._require(
+            principal,
+            Operation.APPROVAL_DECIDE,
+            ResourceRef(ResourceType.WORKFLOW, workflow_id),
+        )
+        workflow, tenant = evaluation.workflow, evaluation.decision.tenant_id
+        if workflow is None or tenant is None:
+            raise OperationUnavailable("Authorized record missing")
+        return ApprovalAuthority(workflow.workflow_id, tenant, principal.principal_id)
+
+    def read_audit(
+        self, principal: VerifiedPrincipal
+    ) -> tuple[AuthorizationAuditRecord, ...]:
+        """Read the caller's tenant's authorization audit records (GOV-05).
+
+        Args:
+            principal: The verified caller; must be a human admin.
+
+        Returns:
+            Records whose acting principal is in the caller's tenant.
+
+        Raises:
+            AccessDenied: If the caller may not read tenant audit.
+            OperationUnavailable: If the audit log is unavailable.
+        """
+        evaluation = self._require(principal, Operation.AUDIT_READ_TENANT)
+        tenant = evaluation.decision.tenant_id
+        if tenant is None:
+            raise OperationUnavailable("Audit unavailable")
+        return self._audit.for_tenant(tenant)
 
     def _require(
         self,
@@ -223,8 +304,12 @@ class SecureOperations:
             expected_version=expected_version,
             requested_role=requested_role,
         )
-        if self._on_decision is not None:
-            self._on_decision(evaluation.decision)
+        try:
+            self._audit.record_decision(evaluation.decision)
+            if self._on_decision is not None:
+                self._on_decision(evaluation.decision)
+        except Exception:  # noqa: BLE001 - fail closed on evidence or observer faults.
+            raise OperationUnavailable("Decision evidence unavailable") from None
         if not evaluation.decision.allowed:
             raise AccessDenied(evaluation.decision)
         return evaluation

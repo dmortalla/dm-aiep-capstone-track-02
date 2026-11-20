@@ -16,7 +16,18 @@ S02 implementation is in progress and pending independent review. It provides a 
 
 ## S03 chunk 1 candidate update (2026-11-19)
 
-S03 chunk 1 (identity, tenant isolation, RBAC, central authorization, agent and service authority limits, stdlib WSGI API boundary with input limits, deterministic fixture inventory, and a no-key demonstration) is implemented as a candidate on baseline `2a9855876f5a23b3522770dfe27851f977162ebf`, pending independent review. Fixture identities are local-profile reviewer identities only; no live identity provider exists and live mode stays refused. The HTTP layer uses the Python standard library (WSGI) with no new dependency; the framework choice in Q-05 remains open. Chunk 2 (separation-of-duties acceptance, authorization audit evidence, expanded adversarial and integration verification) has not started. No requirement is marked Verified.
+S03 chunk 1 (identity, tenant isolation, RBAC, central authorization, agent and service authority limits, stdlib WSGI API boundary with input limits, deterministic fixture inventory, and a no-key demonstration) is implemented as a candidate on baseline `2a9855876f5a23b3522770dfe27851f977162ebf`, pending independent review. Fixture identities are local-profile reviewer identities only; no live identity provider exists and live mode stays refused. The HTTP layer uses the Python standard library (WSGI) with no new dependency; the framework choice in Q-05 remains open. Chunk 2 was not started at that point. No requirement is marked Verified.
+
+## S03 chunk 2 candidate update (2026-11-19)
+
+S03 chunk 2 is implemented as a candidate on baseline `0a64c6904ff45540d9a8eb13c1a81b60c972f4cb` (chunk 1 commit), pending independent review. It adds:
+
+- **Approval authority (FR-05 contribution).** The caller must be a human approver in the workflow's tenant and independent of the workflow's submitter, triggers, and plan editors. The independence check reads application-owned participation snapshots and fails closed on expired or invalid evidence. This is point-in-time eligibility. Recording an approval and binding it to a plan hash, version, target, action, and expiry remain S08.
+- **Separation of duties.** `admin` and `approver` are mutually exclusive. A principal holding both loses every human-only power, and a grant that would create the pair is refused. This is a tightening, recorded here.
+- **Authorization audit (FR-08 and GOV-05 contributions).** An in-process, append-only log records authorization decisions and pre-authorization rejections. Unconflicted admins receive tenant-local sequence numbers and cross-tenant reasons shown as not-found. Audit writes precede protected operations. An ALLOW records the authorization decision at evaluation time. The fixture checks role-grant preconditions again before committing the write. Durable audit of transitions, joined state and audit persistence, and retention remain S04.
+- **Tests and demonstration.** Adversarial, concurrency, and integration tests, and an extended demonstration with sanitized audit export.
+
+Deferred: S08 approval workflow, S09 callbacks and dispatch, S10 live identity and inventory sources. No requirement is marked Verified.
 
 ## Summary
 
@@ -43,7 +54,7 @@ S03 chunk 1 (identity, tenant isolation, RBAC, central authorization, agent and 
 |---|---|
 | S01 Engineering contract and documentation | Accepted by the owner 2026-11-12. |
 | S02 Typed contracts and deterministic runtime | In progress |
-| S03 Identity, tenant isolation, RBAC, authorization | In progress (chunk 1 candidate, pending review) |
+| S03 Identity, tenant isolation, RBAC, authorization | In progress (chunk 1 accepted and committed; chunk 2 candidate pending review) |
 | S04 Durable workflow state and idempotency | Planned |
 | S05 Production RAG | Planned |
 | S06 Tool harness and MCP security | Planned |

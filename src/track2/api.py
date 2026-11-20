@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from threading import Lock
 from wsgiref.types import StartResponse, WSGIEnvironment
 
+from track2.audit import AuthorizationAuditLog
 from track2.authorization import Reason
 from track2.contracts import Mode
 from track2.identity import (
@@ -121,6 +122,7 @@ class ApiApp:
         *,
         mode: Mode,
         clock: Clock,
+        audit: AuthorizationAuditLog,
     ) -> None:
         """Create the API.
 
@@ -129,11 +131,13 @@ class ApiApp:
             operations: Protected operation boundary.
             mode: Execution mode label added to every response.
             clock: Injected time source for rate limiting.
+            audit: Log that records requests rejected before authorization.
         """
         self._verifier = verifier
         self._operations = operations
         self._mode = mode
         self._clock = clock
+        self._audit = audit
         self._windows: dict[str, tuple[datetime, int]] = {}
         self._rate_lock = Lock()
 
@@ -142,10 +146,15 @@ class ApiApp:
     ) -> Iterable[bytes]:
         """Handle one request; never raises and never leaks internals."""
         headers: list[tuple[str, str]] = []
+        caller: list[VerifiedPrincipal] = []
         try:
-            status, payload = self._handle(environ)
+            status, payload = self._handle(environ, caller)
         except _Reject as reject:
             status, payload = reject.status, {"error": reject.code}
+            try:
+                self._audit.record_rejection(reject.code, caller[0] if caller else None)
+            except Exception:  # noqa: BLE001 - fail closed on any rejection sink fault.
+                status, payload = 503, {"error": "audit_unavailable"}
         except Exception:  # noqa: BLE001 - fail closed. Unexpected faults fail closed, without detail.
             status, payload = 500, {"error": "internal_error"}
         if status == 401:
@@ -161,7 +170,9 @@ class ApiApp:
         start_response(f"{status} {_REASONS.get(status, 'Error')}", headers)
         return [body]
 
-    def _handle(self, environ: WSGIEnvironment) -> _Response:
+    def _handle(
+        self, environ: WSGIEnvironment, caller: list[VerifiedPrincipal]
+    ) -> _Response:
         method = environ.get("REQUEST_METHOD", "")
         path = environ.get("PATH_INFO", "")
         if not isinstance(path, str) or not path.isascii():
@@ -184,6 +195,7 @@ class ApiApp:
             if error.reason is AuthenticationReason.PROVIDER_UNAVAILABLE:
                 raise _Reject(503, "authentication_unavailable") from None
             raise _Reject(401, "unauthenticated") from None
+        caller.append(principal)
         self._rate_limit(principal)
         if any(name in environ for name in FORBIDDEN_HEADERS):
             raise _Reject(400, "forged_authority_claim")
@@ -207,6 +219,8 @@ class ApiApp:
             "/v1/workflows": ("GET", self._list_workflows),
             "/v1/target-checks": ("POST", self._check_target),
             "/v1/role-assignments": ("POST", self._assign_role),
+            "/v1/approval-eligibility": ("POST", self._approval_eligibility),
+            "/v1/audit": ("GET", self._read_audit),
         }
         match = _WORKFLOW_PATH.fullmatch(path)
         if match is not None:
@@ -293,6 +307,22 @@ class ApiApp:
             "subject_principal_id": grant.subject_principal_id,
             "role": grant.role,
         }
+
+    def _approval_eligibility(
+        self, principal: VerifiedPrincipal, body: _Body | None
+    ) -> _Response:
+        fields = _require_fields(body, {"workflow_id"}, set())
+        workflow_id = fields["workflow_id"]
+        if not isinstance(workflow_id, str) or not is_identifier(workflow_id):
+            raise _Reject(400, "malformed_identifier")
+        authority = self._operations.check_approval_authority(principal, workflow_id)
+        return 200, {"workflow_id": authority.workflow_id, "eligible": True}
+
+    def _read_audit(
+        self, principal: VerifiedPrincipal, body: _Body | None
+    ) -> _Response:
+        records = self._operations.read_audit(principal)
+        return 200, {"records": [record.as_evidence() for record in records]}
 
 
 _REASONS = {

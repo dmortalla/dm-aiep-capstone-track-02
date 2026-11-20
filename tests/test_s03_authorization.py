@@ -18,6 +18,7 @@ from track2.adapters.fixture_security import (
     FIXTURE_ISSUER,
     FIXTURE_NOW,
     FixtureIdentityProvider,
+    FixtureParticipationSource,
     FixturePolicySource,
     FixturePrincipalDirectory,
     FixtureResourceInventory,
@@ -119,6 +120,7 @@ def authorizer_with(rt: SecurityRuntime, **overrides: object) -> Authorizer:
         "workflows": FixtureWorkflowReader(),
         "inventory": FixtureResourceInventory(),
         "policy": FixturePolicySource(),
+        "participation": FixtureParticipationSource(),
         "clock": Clock(),
     }
     parts.update(overrides)
@@ -953,6 +955,7 @@ def test_decision_observer_failure_blocks_side_effect(rt: SecurityRuntime) -> No
         authorizer_with(rt, roles=roles),
         workflows=FixtureWorkflowReader(),
         roles=roles,
+        audit=rt.audit,
         on_decision=explode,
     )
     with pytest.raises(RuntimeError):
