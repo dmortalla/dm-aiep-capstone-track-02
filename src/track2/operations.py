@@ -8,7 +8,7 @@ denied call performs no side effect.
 """
 
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from track2.audit import AuthorizationAuditLog, AuthorizationAuditRecord
@@ -21,8 +21,18 @@ from track2.authorization import (
     ResourceType,
 )
 from track2.contracts import WorkflowRecord
-from track2.identity import VerifiedPrincipal, is_identifier
-from track2.ports import RoleDirectory, WorkflowReader
+from track2.identity import PrincipalKind, VerifiedPrincipal, is_identifier
+from track2.ports import RoleDirectory, StoreUnavailable, WorkflowReader
+from track2.workflow import (
+    Actor,
+    ActorKind,
+    AuditEvent,
+    IdempotencyRequest,
+    IntakeSignal,
+    MutationResult,
+    WorkflowService,
+    WorkflowSnapshot,
+)
 
 DecisionSink = Callable[[AuthorizationDecision], None]
 
@@ -82,6 +92,7 @@ class SecureOperations:
         roles: RoleDirectory,
         audit: AuthorizationAuditLog,
         on_decision: DecisionSink | None = None,
+        workflow_service: WorkflowService | None = None,
     ) -> None:
         """Create the boundary.
 
@@ -92,12 +103,15 @@ class SecureOperations:
             on_decision: Optional observer called with every decision before
                 any side effect. If it raises, the operation does not proceed.
             audit: Required audit log for decisions and tenant reads.
+            workflow_service: Durable workflow service (S04); absent in the
+                fixture-only S03 composition.
         """
         self._authorizer = authorizer
         self._workflows = workflows
         self._roles = roles
         self._on_decision = on_decision
         self._audit = audit
+        self._workflow_service = workflow_service
 
     def read_workflow(
         self, principal: VerifiedPrincipal, workflow_id: str
@@ -287,6 +301,118 @@ class SecureOperations:
         if tenant is None:
             raise OperationUnavailable("Audit unavailable")
         return self._audit.for_tenant(tenant)
+
+    # --- S04 durable workflow operations -------------------------------------
+
+    def submit_signal(
+        self,
+        principal: VerifiedPrincipal,
+        fields: Mapping[str, object],
+        idempotency: IdempotencyRequest,
+    ) -> MutationResult:
+        """Accept an operational signal into a durable workflow (FR-01).
+
+        The tenant comes from the verified principal, never from the request.
+
+        Raises:
+            AccessDenied: If the caller may not submit signals.
+            SignalInvalid, IdempotencyConflict: Sanitized refusals.
+            OperationUnavailable: If the store fails; nothing is committed.
+        """
+        evaluation = self._require(principal, Operation.SIGNAL_SUBMIT)
+        tenant = self._tenant(evaluation)
+        signal = IntakeSignal.parse(fields)
+        kind = (
+            ActorKind.HUMAN
+            if principal.kind is PrincipalKind.HUMAN
+            else ActorKind.SERVICE
+        )
+        actor = Actor(kind, principal.principal_id)
+        service = self._service()
+        return self._stored(
+            lambda: service.submit_signal(actor, tenant, signal, idempotency)
+        )
+
+    def workflow_detail(
+        self, principal: VerifiedPrincipal, workflow_id: str
+    ) -> WorkflowSnapshot:
+        """Read one durable workflow in the caller's tenant."""
+        evaluation = self._require(
+            principal,
+            Operation.WORKFLOW_READ,
+            ResourceRef(ResourceType.WORKFLOW, workflow_id),
+        )
+        owned = self._owned_workflow(evaluation)
+        service = self._service()
+        return self._stored(lambda: service.get(self._tenant(evaluation), owned))
+
+    def workflow_audit(
+        self, principal: VerifiedPrincipal, workflow_id: str
+    ) -> tuple[AuditEvent, ...]:
+        """Read one workflow's audit timeline in the caller's tenant."""
+        evaluation = self._require(
+            principal,
+            Operation.WORKFLOW_READ,
+            ResourceRef(ResourceType.WORKFLOW, workflow_id),
+        )
+        owned = self._owned_workflow(evaluation)
+        service = self._service()
+        return self._stored(lambda: service.audit(self._tenant(evaluation), owned))
+
+    def tenant_workflow_audit(
+        self, principal: VerifiedPrincipal
+    ) -> tuple[AuditEvent, ...]:
+        """Read every workflow audit event in the caller's tenant (GOV-05: admin)."""
+        evaluation = self._require(principal, Operation.AUDIT_READ_TENANT)
+        service = self._service()
+        return self._stored(lambda: service.audit(self._tenant(evaluation)))
+
+    def escalate_workflow(
+        self,
+        principal: VerifiedPrincipal,
+        workflow_id: str,
+        expected_version: int,
+        idempotency: IdempotencyRequest,
+    ) -> MutationResult:
+        """Hand a workflow to a human, version-checked and idempotent."""
+        evaluation = self._require(
+            principal,
+            Operation.WORKFLOW_ESCALATE,
+            ResourceRef(ResourceType.WORKFLOW, workflow_id),
+        )
+        owned = self._owned_workflow(evaluation)
+        actor = Actor(ActorKind.HUMAN, principal.principal_id)
+        service = self._service()
+        return self._stored(
+            lambda: service.escalate(
+                actor, self._tenant(evaluation), owned, expected_version, idempotency
+            )
+        )
+
+    def _service(self) -> WorkflowService:
+        if self._workflow_service is None:
+            raise OperationUnavailable("Workflow service unavailable")
+        return self._workflow_service
+
+    @staticmethod
+    def _tenant(evaluation: Evaluation) -> str:
+        tenant = evaluation.decision.tenant_id
+        if tenant is None:
+            raise OperationUnavailable("Authorized tenant missing")
+        return tenant
+
+    @staticmethod
+    def _owned_workflow(evaluation: Evaluation) -> str:
+        if evaluation.workflow is None:
+            raise OperationUnavailable("Authorized record missing")
+        return evaluation.workflow.workflow_id
+
+    @staticmethod
+    def _stored[T](action: Callable[[], T]) -> T:
+        try:
+            return action()
+        except StoreUnavailable:
+            raise OperationUnavailable("Workflow store unavailable") from None
 
     def _require(
         self,

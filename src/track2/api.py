@@ -29,6 +29,18 @@ from track2.identity import (
     is_identifier,
 )
 from track2.operations import AccessDenied, OperationUnavailable, SecureOperations
+from track2.workflow import (
+    EventNotPermitted,
+    IdempotencyConflict,
+    IdempotencyRequest,
+    InvalidTransition,
+    MutationResult,
+    SignalInvalid,
+    VersionConflict,
+    WorkflowError,
+    WorkflowNotFound,
+    request_hash,
+)
 
 MAX_BODY_BYTES = 4096
 MAX_PATH_CHARS = 256
@@ -87,6 +99,18 @@ AUTHORITY_FIELDS = frozenset(
 """Body fields that try to assert authority; always rejected (SEC-04a)."""
 
 _WORKFLOW_PATH = re.compile(r"/v1/workflows/([^/]+)")
+_WORKFLOW_SUBPATH = re.compile(r"/v1/workflows/([^/]+)/(detail|audit|escalations)")
+_IDEMPOTENCY_HEADER = "HTTP_IDEMPOTENCY_KEY"
+
+_WORKFLOW_ERRORS: Mapping[type[WorkflowError], tuple[int, str]] = {
+    SignalInvalid: (400, "invalid_signal"),
+    WorkflowNotFound: (404, "not_found"),
+    InvalidTransition: (409, "invalid_transition"),
+    VersionConflict: (409, "version_conflict"),
+    IdempotencyConflict: (409, "idempotency_key_conflict"),
+    EventNotPermitted: (403, "forbidden"),
+}
+"""Sanitized HTTP outcomes for workflow refusals (S04)."""
 
 _Body = dict[str, str | int]
 _Response = tuple[int, dict[str, object]]
@@ -181,7 +205,7 @@ class ApiApp:
             raise _Reject(414, "path_too_long")
         if environ.get("QUERY_STRING"):
             raise _Reject(400, "query_not_supported")
-        route = self._route(method, path)
+        route = self._route(method, path, environ)
         length = _content_length(environ)
         authorization = environ.get("HTTP_AUTHORIZATION")
         if (
@@ -210,9 +234,12 @@ class ApiApp:
             return status, payload
         except OperationUnavailable:
             return 503, {"error": "operation_unavailable"}
+        except WorkflowError as error:
+            status, code = _WORKFLOW_ERRORS.get(type(error), (400, "invalid_request"))
+            return status, {"error": code}
 
     def _route(
-        self, method: object, path: str
+        self, method: object, path: str, environ: WSGIEnvironment
     ) -> Callable[[VerifiedPrincipal, _Body | None], _Response]:
         routes: dict[str, tuple[str, Callable[..., _Response]]] = {
             "/v1/me": ("GET", self._me),
@@ -221,9 +248,25 @@ class ApiApp:
             "/v1/role-assignments": ("POST", self._assign_role),
             "/v1/approval-eligibility": ("POST", self._approval_eligibility),
             "/v1/audit": ("GET", self._read_audit),
+            "/v1/signals": ("POST", self._mutation(environ, path, self._submit_signal)),
+            "/v1/workflow-audit": ("GET", self._tenant_workflow_audit),
         }
+        sub = _WORKFLOW_SUBPATH.fullmatch(path)
         match = _WORKFLOW_PATH.fullmatch(path)
-        if match is not None:
+        if sub is not None:
+            workflow_id, action = sub.group(1), sub.group(2)
+            if not is_identifier(workflow_id):
+                raise _Reject(400, "malformed_identifier")
+            if action == "escalations":
+                expected, handler = (
+                    "POST",
+                    self._mutation(environ, path, self._escalation(workflow_id)),
+                )
+            elif action == "audit":
+                expected, handler = "GET", self._workflow_audit(workflow_id)
+            else:
+                expected, handler = "GET", self._workflow_detail(workflow_id)
+        elif match is not None:
             workflow_id = match.group(1)
             if not is_identifier(workflow_id):
                 raise _Reject(400, "malformed_identifier")
@@ -324,6 +367,90 @@ class ApiApp:
         records = self._operations.read_audit(principal)
         return 200, {"records": [record.as_evidence() for record in records]}
 
+    # --- S04 durable workflow routes -----------------------------------------
+
+    def _mutation(
+        self,
+        environ: WSGIEnvironment,
+        path: str,
+        perform: Callable[
+            [VerifiedPrincipal, _Body, IdempotencyRequest], MutationResult
+        ],
+    ) -> Callable[[VerifiedPrincipal, _Body | None], _Response]:
+        """Wrap a mutation with client idempotency (REL-03).
+
+        The ``Idempotency-Key`` header is required and validated only after
+        authentication. The key is bound to the exact method, path, and body.
+        """
+
+        def handle(principal: VerifiedPrincipal, body: _Body | None) -> _Response:
+            if body is None:
+                raise _Reject(400, "invalid_body")
+            key = environ.get(_IDEMPOTENCY_HEADER)
+            if not isinstance(key, str) or not key:
+                raise _Reject(400, "idempotency_key_required")
+            try:
+                idempotency = IdempotencyRequest(key, request_hash("POST", path, body))
+            except WorkflowError:
+                raise _Reject(400, "invalid_idempotency_key") from None
+            result = perform(principal, body, idempotency)
+            payload = dict(result.payload)
+            if result.replayed:
+                payload["replayed"] = True
+            return result.status, payload
+
+        return handle
+
+    def _submit_signal(
+        self,
+        principal: VerifiedPrincipal,
+        body: _Body,
+        idempotency: IdempotencyRequest,
+    ) -> MutationResult:
+        return self._operations.submit_signal(principal, body, idempotency)
+
+    def _escalation(
+        self, workflow_id: str
+    ) -> Callable[[VerifiedPrincipal, _Body, IdempotencyRequest], MutationResult]:
+        def perform(
+            principal: VerifiedPrincipal,
+            body: _Body,
+            idempotency: IdempotencyRequest,
+        ) -> MutationResult:
+            fields = _require_fields(body, {"expected_version"}, set())
+            version = fields["expected_version"]
+            if not isinstance(version, int) or version < 1:
+                raise _Reject(400, "invalid_field")
+            return self._operations.escalate_workflow(
+                principal, workflow_id, version, idempotency
+            )
+
+        return perform
+
+    def _workflow_detail(
+        self, workflow_id: str
+    ) -> Callable[[VerifiedPrincipal, _Body | None], _Response]:
+        def read(principal: VerifiedPrincipal, body: _Body | None) -> _Response:
+            snapshot = self._operations.workflow_detail(principal, workflow_id)
+            return 200, {"workflow": snapshot.as_view()}
+
+        return read
+
+    def _workflow_audit(
+        self, workflow_id: str
+    ) -> Callable[[VerifiedPrincipal, _Body | None], _Response]:
+        def read(principal: VerifiedPrincipal, body: _Body | None) -> _Response:
+            events = self._operations.workflow_audit(principal, workflow_id)
+            return 200, {"events": [event.as_view() for event in events]}
+
+        return read
+
+    def _tenant_workflow_audit(
+        self, principal: VerifiedPrincipal, body: _Body | None
+    ) -> _Response:
+        events = self._operations.tenant_workflow_audit(principal)
+        return 200, {"events": [event.as_view() for event in events]}
+
 
 _REASONS = {
     200: "OK",
@@ -333,6 +460,7 @@ _REASONS = {
     403: "Forbidden",
     404: "Not Found",
     405: "Method Not Allowed",
+    409: "Conflict",
     411: "Length Required",
     413: "Content Too Large",
     414: "URI Too Long",

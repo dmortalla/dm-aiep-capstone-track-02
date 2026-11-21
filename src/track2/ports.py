@@ -1,6 +1,7 @@
 """Provider-independent interfaces."""
 
 from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
@@ -176,4 +177,224 @@ class WorkflowParticipationSource(Protocol):
         self, tenant_id: str, workflow_id: str
     ) -> Sequence[WorkflowParticipation]:
         """Return the tenant's participation records for the workflow."""
+        ...
+
+
+# --- S04: durable workflow state, audit, idempotency, and dispatch ports ----
+#
+# Rows carry plain strings so the store stays provider-independent and holds
+# no business rules. The workflow service validates every row it reads and
+# treats an invalid row as corrupted, failing closed.
+
+
+class StoreUnavailable(Exception):
+    """The workflow store could not complete an operation; nothing committed."""
+
+
+class StoreCorrupted(StoreUnavailable):
+    """Persisted workflow data failed validation; the caller must fail closed."""
+
+
+@dataclass(frozen=True)
+class WorkflowRow:
+    """One persisted workflow record."""
+
+    workflow_id: str
+    tenant_id: str
+    state: str
+    version: int
+    kind: str
+    severity: str
+    source: str
+    source_event_id: str
+    service: str
+    title: str
+    submitted_by: str
+    submitter_kind: str
+    plan_hash: str | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class AuditEventRow:
+    """One append-only workflow audit event (FR-08)."""
+
+    sequence: int
+    tenant_id: str
+    workflow_id: str
+    event_type: str
+    actor_kind: str
+    actor_id: str
+    from_state: str | None
+    to_state: str | None
+    workflow_event: str | None
+    version: int
+    reason: str | None
+    correlation_id: str
+    mode: str
+    recorded_at: str
+
+
+@dataclass(frozen=True)
+class IdempotencyRow:
+    """A stored client-idempotency outcome for one API mutation (REL-03)."""
+
+    tenant_id: str
+    principal_id: str
+    operation: str
+    idempotency_key: str
+    request_hash: str
+    status: int
+    response_json: str
+    created_at: str
+
+
+@dataclass(frozen=True)
+class DispatchIntentRow:
+    """Persisted dispatch intent, written before any external call (REL-01)."""
+
+    dispatch_key: str
+    tenant_id: str
+    workflow_id: str
+    step_id: str
+    plan_hash: str
+    status: str
+    attempts: int
+    last_error: str | None
+    created_at: str
+    updated_at: str
+
+
+class WorkflowTransaction(Protocol):
+    """Atomic primitives available inside one store transaction."""
+
+    def workflow(self, tenant_id: str, workflow_id: str) -> WorkflowRow | None:
+        """Return the tenant's workflow, or ``None``."""
+        ...
+
+    def workflow_by_source(
+        self, tenant_id: str, source: str, source_event_id: str
+    ) -> WorkflowRow | None:
+        """Return the tenant's workflow created from a source event, or ``None``."""
+        ...
+
+    def insert_workflow(self, row: WorkflowRow) -> None:
+        """Insert a new workflow; a duplicate key raises ``StoreUnavailable``."""
+        ...
+
+    def compare_and_set(
+        self,
+        tenant_id: str,
+        workflow_id: str,
+        *,
+        expected_version: int,
+        expected_state: str,
+        new_state: str,
+        updated_at: str,
+        plan_hash: str | None,
+    ) -> bool:
+        """Advance state and version only if version and state still match."""
+        ...
+
+    def append_audit(self, event: AuditEventRow) -> int:
+        """Append an audit event and return its durable sequence number."""
+        ...
+
+    def idempotency(
+        self, tenant_id: str, principal_id: str, operation: str, key: str
+    ) -> IdempotencyRow | None:
+        """Return the stored outcome for a client key, or ``None``."""
+        ...
+
+    def put_idempotency(self, row: IdempotencyRow) -> None:
+        """Store a client-key outcome; an existing key raises ``StoreUnavailable``."""
+        ...
+
+    def intent_for(self, tenant_id: str, workflow_id: str) -> DispatchIntentRow | None:
+        """Return the workflow's dispatch intent, or ``None``."""
+        ...
+
+    def put_intent(self, row: DispatchIntentRow) -> None:
+        """Insert a new dispatch intent."""
+        ...
+
+    def update_intent(
+        self,
+        dispatch_key: str,
+        *,
+        status: str,
+        attempts: int,
+        last_error: str | None,
+        updated_at: str,
+    ) -> None:
+        """Update a dispatch intent's status and attempt count."""
+        ...
+
+
+class WorkflowStore(Protocol):
+    """Durable workflow state store (provider-independent)."""
+
+    def transaction(self) -> AbstractContextManager[WorkflowTransaction]:
+        """Open an exclusive transaction that commits on success, else rolls back."""
+        ...
+
+    def list_workflows(self, tenant_id: str) -> Sequence[WorkflowRow]:
+        """Return the tenant's workflows."""
+        ...
+
+    def audit_events(
+        self, tenant_id: str, workflow_id: str | None = None
+    ) -> Sequence[AuditEventRow]:
+        """Return the tenant's audit events in durable order."""
+        ...
+
+    def workflows_in_states(self, states: Sequence[str]) -> Sequence[WorkflowRow]:
+        """Return workflows of every tenant in the given states (recovery only)."""
+        ...
+
+    def purge_audit(self, cutoff: str, terminal_states: Sequence[str]) -> int:
+        """Delete expired duplicate telemetry for terminal workflows only."""
+        ...
+
+
+@dataclass(frozen=True)
+class DispatchRequest:
+    """An idempotent external action request (deterministic simulator in S04)."""
+
+    idempotency_key: str
+    tenant_id: str
+    workflow_id: str
+    step_id: str
+    action: str
+
+
+@dataclass(frozen=True)
+class DispatchReceipt:
+    """The adapter's report of a dispatch. It is untrusted until verified (S11)."""
+
+    idempotency_key: str
+    applied_now: bool
+    external_ref: str
+
+
+class ActionTimeout(Exception):
+    """The action did not complete within the configured timeout."""
+
+
+class TransientActionError(Exception):
+    """A retryable action failure."""
+
+
+class PermanentActionError(Exception):
+    """A non-retryable action failure; the workflow must escalate."""
+
+
+class ActionPort(Protocol):
+    """External action adapter (simulator in S04; Power Automate in S09)."""
+
+    def execute(
+        self, request: DispatchRequest, *, timeout_seconds: float
+    ) -> DispatchReceipt:
+        """Perform the action at most once per idempotency key."""
         ...

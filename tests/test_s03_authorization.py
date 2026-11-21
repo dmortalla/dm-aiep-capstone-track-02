@@ -62,7 +62,13 @@ V = Operation
 EXPECTED_MATRIX: dict[Role, frozenset[Operation]] = {
     Role.VIEWER: frozenset({V.WORKFLOW_READ, V.WORKFLOW_LIST}),
     Role.OPERATOR: frozenset(
-        {V.WORKFLOW_READ, V.WORKFLOW_LIST, V.SIGNAL_SUBMIT, V.TARGET_CHECK}
+        {
+            V.WORKFLOW_READ,
+            V.WORKFLOW_LIST,
+            V.WORKFLOW_ESCALATE,
+            V.SIGNAL_SUBMIT,
+            V.TARGET_CHECK,
+        }
     ),
     Role.APPROVER: frozenset({V.WORKFLOW_READ, V.WORKFLOW_LIST, V.APPROVAL_DECIDE}),
     Role.ADMIN: frozenset(
@@ -78,6 +84,7 @@ EXPECTED_MATRIX: dict[Role, frozenset[Operation]] = {
 RESOURCE_FOR: dict[Operation, ResourceRef | None] = {
     V.WORKFLOW_READ: ResourceRef(ResourceType.WORKFLOW, "wf-a-001"),
     V.WORKFLOW_LIST: None,
+    V.WORKFLOW_ESCALATE: ResourceRef(ResourceType.WORKFLOW, "wf-a-001"),
     V.SIGNAL_SUBMIT: None,
     V.TARGET_CHECK: ResourceRef(ResourceType.TARGET, "svc-a-web"),
     V.APPROVAL_DECIDE: ResourceRef(ResourceType.WORKFLOW, "wf-a-001"),

@@ -152,7 +152,7 @@ The target-resource authorizer (SEC-02) decides tenant ownership and allowed sco
 
 ## 5. Lifecycle and workflow state
 
-The state names below are **proposed** and are finalized in S04. The rule is fixed now: only the workflow engine changes state, only declared transitions are allowed, and every transition is persisted and audited (REL-01, REL-02).
+The state names below were finalized in S04. They are implemented as `track2.workflow.WorkflowState`, and the single transition table is `track2.workflow.TRANSITIONS`. Only the workflow engine changes state, only declared transitions are allowed, and every transition is persisted and audited (REL-01, REL-02).
 
 ```mermaid
 stateDiagram-v2
@@ -198,7 +198,7 @@ stateDiagram-v2
 
 Notes:
 
-- **Naming.** All state names are proposed, and S04 selects the final names. The required properties are fixed now: declared transitions only, persisted and audited, escalation reachable, expiry handled, and a safe terminal path for no-side-effect workflows. There is no `EXECUTED` state. `EXECUTING` means the dispatch intent is persisted and the adapter call is in flight or its status is not yet recorded. `VERIFYING` means the adapter reported a terminal status and the independent check is pending.
+- **Naming.** S04 finalized the state names shown. The required properties hold: declared transitions only, persisted and audited, escalation reachable, expiry handled, and a safe terminal path for no-side-effect workflows. There is no `EXECUTED` state. `EXECUTING` means the dispatch intent is persisted and the adapter call is in flight or its status is not yet recorded. `VERIFYING` means the adapter reported a terminal status and the independent check is pending.
 - **Escalation.** `ESCALATED` means a human must take over. It is never an automatic action. From any non-terminal state, an agent error, invalid output, budget overrun, timeout, authorization or target-resource check failure, permanent adapter error, or integrity failure moves the workflow to `ESCALATED`. This includes `AWAITING_APPROVAL` and `AWAITING_COMPENSATION_APPROVAL` when a stored approval record fails integrity or authorization verification (for example a tampered record, a binding that no longer verifies, or an approver whose authorization cannot be confirmed). An approval attempt that is merely refused (for example a self-approval or a wrong-tenant approver) is audited and leaves the workflow waiting. The diagram shows each non-terminal state that can escalate, and no state may leave an error unhandled.
 - **Expiry.** Approvals carry an expiry. `AWAITING_APPROVAL` moves to `EXPIRED` when it is reached, and `APPROVED` moves to `EXPIRED` if the approval expires before dispatch. Dispatch re-checks the approval. `EXPIRED` is terminal and takes no action. A human can start a new plan, which needs new approvals.
 - **No-side-effect workflows.** If the plan has no side-effecting step by the action catalog's own classification (never by an agent's claim), the workflow ends in `CLOSED_NO_ACTION` with no approval and no dispatch. The advisory plan and narrative stay in the audit trail.
@@ -300,7 +300,7 @@ Rules that cross every boundary:
 | LLM | Scripted fixture model keyed by scenario and prompt | Vertex AI (S10) |
 | Embeddings and vectors | Hashed embeddings, in-process index | Vertex AI embeddings, GCP vector store |
 | Action adapter | Simulator with fault modes | Power Automate (S09) |
-| State store | Local embedded store (**proposed**: SQLite) | Managed PostgreSQL (**proposed**: Cloud SQL) |
+| State store | SQLite (owner-approved for local durability in S04) | Undecided; managed PostgreSQL (**proposed**: Cloud SQL) behind the same store port |
 | Telemetry | In-memory or console OpenTelemetry exporter | OpenTelemetry export, to Cloud Trace / Cloud Monitoring (**proposed**) |
 | Network to providers | Blocked in tests | Only to authorized providers |
 | Failure behavior | Deterministic | Fail closed or escalate, never silent fallback (DM-04) |

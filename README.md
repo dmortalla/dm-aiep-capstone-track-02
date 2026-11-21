@@ -33,3 +33,27 @@ $env:PYTHONPATH = "src"
 This sends representative requests through the real WSGI API in process (no socket, no keys, no network), prints each ALLOW or DENY decision with its sanitized principal, tenant, operation, and reason, and writes `EVIDENCE/s03-authz-demo.json`. Chunk 2 cases show approval authority and separation of duties: an independent approver is eligible, while a submitter, a plan editor, a trigger later granted approver, an admin, a principal holding both admin and approver, a service, and another tenant are all refused. The results file also contains the full sanitized authorization audit trail, with authorization decisions and pre-authorization rejections kept apart. Approval eligibility is not an approval; recording approvals is S08. `NOT_REACHED` marks requests refused at the authentication or input boundary before any authorization decision ran. Identities are deterministic local-profile fixtures, refused in any other profile; this is not live-provider authentication. The results are deterministic evidence only, not live or deployment evidence. S03 is pending review and owner acceptance.
 
 Each WSGI app instance allows 60 requests per authenticated principal per 60-second window on its configured clock. All requests reaching the limiter count, including requests subsequently denied. Counters are in memory and reset with the app instance. The default fixture clock is fixed, so a demonstration window lasts for the life of the instance. Unauthenticated traffic and limits shared across server instances are outside this limiter's scope.
+
+
+## S04 durable workflow demonstration (candidate)
+
+From the repository root, with the same environment:
+
+```powershell
+$env:PYTHONPATH = "src"
+.\.venv\Scripts\python.exe -m track2.workflow_demo
+```
+
+In a few seconds this runs a realistic workflow through the real system:
+
+1. Incidents, alerts, and tickets are accepted through `POST /v1/signals` (fixture bearer identities, `Idempotency-Key` required).
+2. Duplicates, client-key replays, and key reuse with a different request are shown.
+3. Cross-tenant reads, an invalid transition, and a stale-version update are refused.
+4. A trusted deterministic fixture moves workflows to `APPROVED`.
+5. Separate Python processes are killed after `APPROVED` and while `EXECUTING`, then a fresh process recovers them.
+6. Bounded retries are shown for timeout, transient, and permanent failures.
+7. The final state and sanitized audit trail are read back through the API, and audit retention is enforced.
+
+Each run prints a fresh `EVIDENCE/s04-demo-*/run` directory containing `workflows.sqlite3` and the separate `simulator-ledger.sqlite3`, which shows one effect per dispatch key. Results go to `EVIDENCE/s04-workflow-demo.json`. Retention prunes expired duplicate-intake events for terminal workflows and preserves their lifecycle history.
+
+Everything is DETERMINISTIC: fixture identities, fixture lifecycle events standing in for S07, S08, and S11, and a simulated action receiver. It is not live Power Automate, GCP persistence, or production. The simulator demonstrates safe replay against an idempotent receiver; it does not prove exactly-once effects for a real provider. S04 is pending review and owner acceptance.

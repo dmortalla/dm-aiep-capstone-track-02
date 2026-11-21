@@ -48,14 +48,14 @@ Owner = the story that must deliver the acceptance test. Contributing = stories 
 
 | Req | Serves | ADR | Owner | Contributing | Acceptance test ID | Min evidence | Status |
 |---|---|---|---|---|---|---|---|
-| FR-01 | CR-TRK2, CR-D1, AD-01, AD-10 | ADR-003 | S04 | S02 | AT-FR-01 | E2 | Planned |
+| FR-01 | CR-TRK2, CR-D1, AD-01, AD-10 | ADR-003 | S04 | S02 | AT-FR-01 | E2 | Implemented (S04 candidate, pending independent review): typed tenant-scoped intake, authenticated submitter, source-event dedupe |
 | FR-02 | CR-T1, CR-T2, CR-T3, AD-01, AD-05, AD-08 | ADR-006, ADR-007 | S07 | S05, S06 | AT-FR-02 | E2 | Planned |
 | FR-03 | CR-T2, AD-01, AD-05, AD-07 | ADR-004, ADR-006 | S07 | S02 | AT-FR-03 | E2 | Planned |
 | FR-04 | CR-T7, AD-05, AD-06, AD-07 | ADR-004, ADR-005 | S08 | S03, S07 | AT-FR-04 | E2 | Planned |
 | FR-05 | CR-T7, AD-01, AD-03, AD-06 | ADR-005, ADR-002, ADR-003 | S08 | S03, S11 | AT-FR-05 | E2 | Planned (S03 contribution implemented: approver role, tenant, machine-principal refusal, and independence eligibility; approval binding and recording remain S08) |
 | FR-06 | CR-TRK2, AD-01, AD-03, AD-10 | ADR-002, ADR-003 | S09 | S04 | AT-FR-06 | E2 (sim), E4 (PA) | Planned |
 | FR-07 | AD-01, AD-10 | ADR-003, ADR-002 | S11 | S07 | AT-FR-07 | E2 | Planned |
-| FR-08 | CR-T7, AD-06 | ADR-003, ADR-005 | S04 | S03 | AT-FR-08 | E2 | Planned (S03 contribution implemented: in-process append-only authorization audit; durable audit of all transitions remains S04) |
+| FR-08 | CR-T7, AD-06 | ADR-003, ADR-005 | S04 | S03 | AT-FR-08 | E2 | Implemented (S04 candidate, pending independent review): durable append-only SQLite workflow audit, atomic with state; S03 authorization audit retained; agent, policy, and approval producers arrive in S07/S08 |
 | FR-09 | CR-D1, CR-D5, AD-12 | ADR-011 | S13 | — | AT-FR-09 | E3 | Planned |
 | FR-10 | CR-D1, CR-D3, CR-D6, AD-13 | ADR-009 | S02 (runner), S14 (full suite) | S03 to S13 | AT-FR-10 | E3 | Planned |
 | SEC-01 | CR-T7, AD-06 | ADR-005 | S03 | — | AT-SEC-01 | E2 | Implemented (S03 chunks 1 and 2; pending independent review) |
@@ -67,11 +67,11 @@ Owner = the story that must deliver the acceptance test. Contributing = stories 
 | SEC-07 | CR-T7, AD-11 | ADR-010 | S12 | — | AT-SEC-07 | E2 | Planned |
 | SEC-08 | CR-T6, CR-T7, AD-15 | ADR-012 | S02 | S14 | AT-SEC-08 | E1 | Planned |
 | SEC-09 | CR-T7, AD-09 | ADR-005, ADR-006 | S03 | S06 | AT-SEC-09 | E2 | Implemented (S03 API slice; tool input limits in S06) |
-| REL-01 | AD-04, AD-10 | ADR-003 | S04 | — | AT-REL-01 | E2 | Planned |
-| REL-02 | AD-01, AD-04 | ADR-003 | S04 | — | AT-REL-02 | E2 | Planned |
-| REL-03 | AD-10 | ADR-003 | S04 | S09 | AT-REL-03 | E2 | Planned |
-| REL-04 | AD-04 | ADR-003 | S04 | — | AT-REL-04 | E2 | Planned |
-| REL-05 | AD-04, AD-10 | ADR-003 | S04 | S09, S10 | AT-REL-05 | E2 | Planned |
+| REL-01 | AD-04, AD-10 | ADR-003 | S04 | — | AT-REL-01 | E2 | Implemented (S04 candidate, pending independent review): process killed after APPROVED and while EXECUTING, recovered in a fresh process with one simulator side effect |
+| REL-02 | AD-01, AD-04 | ADR-003 | S04 | — | AT-REL-02 | E2 | Implemented (S04 candidate, pending independent review): single transition table; every (state, event) pair tested; refusals audited |
+| REL-03 | AD-10 | ADR-003 | S04 | S09 | AT-REL-03 | E2 | Implemented (S04 candidate, pending independent review): source-event and client-key idempotency, durable across restart; dispatch key contract preserved for S09 |
+| REL-04 | AD-04 | ADR-003 | S04 | — | AT-REL-04 | E2 | Implemented (S04 candidate, pending independent review): version compare-and-set; concurrent same-version updates have exactly one winner |
+| REL-05 | AD-04, AD-10 | ADR-003 | S04 | S09, S10 | AT-REL-05 | E2 | Implemented (S04 candidate, pending independent review) for the simulator: timeout, transient, and permanent fault injection with a durable attempt bound; live adapter timeouts in S09/S10 |
 | REL-06 | AD-10 | ADR-003, ADR-005 | S11 | S08 | AT-REL-06 | E2 | Planned |
 | AGT-01 | CR-T2, CR-T3, AD-05 | ADR-006 | S07 | — | AT-AGT-01 | E2 | Planned |
 | AGT-02 | CR-T3, AD-04, AD-05 | ADR-003, ADR-006 | S07 | — | AT-AGT-02 | E2 | Planned |
@@ -113,7 +113,7 @@ Owner = the story that must deliver the acceptance test. Contributing = stories 
 | GOV-02 | CR-D2 | All | S01 (design), S14 (conformance) | — | AT-GOV-02 | E0, E3 | Planned |
 | GOV-03 | CR-D5 | ADR-011 | S14 | S13 | AT-GOV-03 | E3 | Planned |
 | GOV-04 | CR-D6 | ADR-012 | S14 | — | AT-GOV-04 | E3 | Planned |
-| GOV-05 | CR-T7, AD-06 | ADR-005, ADR-003 | S04 | S03 | AT-GOV-05 | E2 | Planned (S03 contribution implemented: only an unconflicted human admin reads its own tenant's authorization audit; retention policy remains S04) |
+| GOV-05 | CR-T7, AD-06 | ADR-005, ADR-003 | S04 | S03 | AT-GOV-05 | E2 | Implemented (S04 candidate, pending independent review): only an unconflicted admin reads tenant-wide workflow audit; configurable retention (default 365 days) prunes expired duplicate-intake events for terminal workflows and preserves lifecycle history |
 
 ### 3.1 Sliced requirements and scenarios
 
@@ -140,7 +140,7 @@ These items cannot be fully tested by one story because the data paths or compon
 | SCN-04 | Part 1: principal, API, workflow reads | S03 | Cross-tenant read denied |
 | SCN-04 | Part 2: retrieval | S05 | Cross-tenant retrieval denied before ranking |
 | SCN-04 | Part 3: approvals and targets (completes) | S08 | Cross-tenant approval refused and cross-tenant target rejected |
-| SCN-05 | Intake | S04 | Duplicate signal creates one workflow |
+| SCN-05 | Intake | S04 | Duplicate signal creates one workflow (implemented, S04 candidate) |
 | SCN-05 | Dispatch | S09 | Replayed dispatch gives one side effect |
 
 ## 4. Stories to requirements and scenarios

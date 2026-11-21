@@ -29,6 +29,18 @@ S03 chunk 2 is implemented as a candidate on baseline `0a64c6904ff45540d9a8eb13c
 
 Deferred: S08 approval workflow, S09 callbacks and dispatch, S10 live identity and inventory sources. No requirement is marked Verified.
 
+## S04 candidate update (2026-11-20)
+
+S04 (durable workflow state and idempotency) is implemented as one candidate on baseline `bddadea8a97001756d5ea0dcbce316f6b3abf4be` (the S03 commit), pending independent review. The owner approved SQLite for local durability; the production database is undecided.
+
+- **Workflow engine.** The final state machine is a single transition table. State is persisted in SQLite and advanced only by version compare-and-set. Humans may only escalate. Agents, tools, callbacks, and adapter replies have no path to change state.
+- **Audit.** Durable lifecycle audit is append-only and committed atomically with state. Admins read tenant-wide audit, and workflow readers see a workflow's own timeline. Both views number entries within the returned scope. Configurable retention (default 365 days) prunes only expired duplicate-intake events attached to terminal workflows. Workflows and their lifecycle history are retained.
+- **Intake.** `POST /v1/signals` takes typed alerts, incidents, and tickets with an authenticated submitter. The tenant comes from the principal. Source events are deduplicated per tenant, and a required `Idempotency-Key` is bound to the exact request.
+- **Recovery.** Dispatch intent is persisted before the external call. Retries are bounded and counted durably; permanent failures and exhausted retries escalate. Real-process interruption after `APPROVED` and while `EXECUTING` recovers with one side effect in the simulator's own durable ledger.
+- **Demonstration.** `python -m track2.workflow_demo` (25 checks).
+
+Approval and adapter events in S04 come from a labeled trusted deterministic fixture. Recorded approvals are S08, real dispatch is S09, and verification and compensation are S11. No requirement is marked Verified.
+
 ## Summary
 
 | Item | State |
@@ -55,7 +67,7 @@ Deferred: S08 approval workflow, S09 callbacks and dispatch, S10 live identity a
 | S01 Engineering contract and documentation | Accepted by the owner 2026-11-12. |
 | S02 Typed contracts and deterministic runtime | In progress |
 | S03 Identity, tenant isolation, RBAC, authorization | In progress (chunk 1 accepted and committed; chunk 2 candidate pending review) |
-| S04 Durable workflow state and idempotency | Planned |
+| S04 Durable workflow state and idempotency | In progress (candidate pending independent review) |
 | S05 Production RAG | Planned |
 | S06 Tool harness and MCP security | Planned |
 | S07 Multi-agent orchestration | Planned |

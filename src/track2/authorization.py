@@ -62,6 +62,7 @@ class Operation(StrEnum):
 
     WORKFLOW_READ = "workflow.read"
     WORKFLOW_LIST = "workflow.list"
+    WORKFLOW_ESCALATE = "workflow.escalate"
     SIGNAL_SUBMIT = "signal.submit"
     TARGET_CHECK = "target.check"
     APPROVAL_DECIDE = "approval.decide"
@@ -83,6 +84,7 @@ OPERATION_RESOURCE: Mapping[Operation, ResourceType] = MappingProxyType(
     {
         Operation.WORKFLOW_READ: ResourceType.WORKFLOW,
         Operation.WORKFLOW_LIST: ResourceType.TENANT,
+        Operation.WORKFLOW_ESCALATE: ResourceType.WORKFLOW,
         Operation.SIGNAL_SUBMIT: ResourceType.TENANT,
         Operation.TARGET_CHECK: ResourceType.TARGET,
         Operation.APPROVAL_DECIDE: ResourceType.WORKFLOW,
@@ -124,6 +126,7 @@ PERMISSION_MATRIX: Mapping[Role, frozenset[Operation]] = MappingProxyType(
             {
                 Operation.WORKFLOW_READ,
                 Operation.WORKFLOW_LIST,
+                Operation.WORKFLOW_ESCALATE,
                 Operation.SIGNAL_SUBMIT,
                 Operation.TARGET_CHECK,
             }

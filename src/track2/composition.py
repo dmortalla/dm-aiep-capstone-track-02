@@ -1,8 +1,12 @@
 """The sole runtime adapter selection boundary."""
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 
+from track2.adapters.action_simulator import SimulatedOutcome, SqliteActionSimulator
 from track2.adapters.deterministic import EnvironmentSecrets, FixtureModel
+from track2.adapters.fixture_lifecycle import DeterministicLifecycleFixture
 from track2.adapters.fixture_security import (
     FIXTURE_ISSUER,
     FixtureIdentityProvider,
@@ -14,13 +18,22 @@ from track2.adapters.fixture_security import (
     FixtureWorkflowReader,
     fixture_clock,
 )
+from track2.adapters.sqlite_store import SqliteWorkflowStore
 from track2.api import ApiApp
 from track2.audit import AuthorizationAuditLog
 from track2.authorization import Authorizer
 from track2.contracts import Mode
+from track2.dispatch import Checkpoint, DispatchCoordinator, RetryPolicy
 from track2.identity import Clock, DeploymentProfile, IdentityVerifier, ProfileError
 from track2.operations import DecisionSink, SecureOperations
-from track2.ports import ModelPort, RoleDirectory, SecretsPort
+from track2.ports import (
+    ModelPort,
+    RoleDirectory,
+    SecretsPort,
+    WorkflowParticipationSource,
+    WorkflowReader,
+)
+from track2.workflow import RetentionPolicy, WorkflowService
 
 
 @dataclass(frozen=True)
@@ -62,6 +75,9 @@ def compose_security(
     *,
     clock: Clock | None = None,
     on_decision: DecisionSink | None = None,
+    workflows: WorkflowReader | None = None,
+    participation: WorkflowParticipationSource | None = None,
+    workflow_service: WorkflowService | None = None,
 ) -> SecurityRuntime:
     """Wire identity, authorization, operations, and the API.
 
@@ -75,6 +91,9 @@ def compose_security(
         clock: Time source; defaults to the fixed fixture clock.
         on_decision: Optional observer for every authorization decision. It
             runs after the decision is recorded in the audit log.
+        workflows: Workflow ownership source; defaults to the S03 fixtures.
+        participation: Participation source; defaults to the S03 fixtures.
+        workflow_service: Durable workflow service (S04), if composed.
 
     Returns:
         The composed security runtime with fresh fixture state.
@@ -90,7 +109,7 @@ def compose_security(
     now = clock if clock is not None else fixture_clock
     principals = FixturePrincipalDirectory()
     roles = FixtureRoleDirectory()
-    workflows = FixtureWorkflowReader()
+    workflows = workflows if workflows is not None else FixtureWorkflowReader()
     verifier = IdentityVerifier(
         FixtureIdentityProvider(),
         principals,
@@ -105,7 +124,9 @@ def compose_security(
         workflows=workflows,
         inventory=FixtureResourceInventory(),
         policy=FixturePolicySource(),
-        participation=FixtureParticipationSource(),
+        participation=(
+            participation if participation is not None else FixtureParticipationSource()
+        ),
         clock=now,
     )
     audit = AuthorizationAuditLog(mode)
@@ -116,8 +137,87 @@ def compose_security(
         roles=roles,
         on_decision=on_decision,
         audit=audit,
+        workflow_service=workflow_service,
     )
     api = ApiApp(verifier, operations, mode=mode, clock=now, audit=audit)
     return SecurityRuntime(
         mode, profile, verifier, authorizer, operations, api, roles, audit
+    )
+
+
+@dataclass(frozen=True)
+class WorkflowRuntime:
+    """The S04 durable workflow runtime composed over the S03 security core."""
+
+    security: SecurityRuntime
+    store: SqliteWorkflowStore
+    service: WorkflowService
+    coordinator: DispatchCoordinator
+    simulator: SqliteActionSimulator
+    fixture: DeterministicLifecycleFixture
+
+
+def compose_workflow_runtime(
+    database: Path,
+    ledger: Path,
+    *,
+    clock: Clock | None = None,
+    faults: Iterable[SimulatedOutcome | str] = (),
+    retry: RetryPolicy | None = None,
+    retention: RetentionPolicy | None = None,
+    sleep: Callable[[float], None] | None = None,
+    checkpoint: Checkpoint | None = None,
+) -> WorkflowRuntime:
+    """Wire the local deterministic durable workflow runtime (S04).
+
+    SQLite is the owner-approved local store; the production database is
+    undecided and would be another adapter behind the same port. The action
+    adapter is the deterministic simulator with its own durable ledger. The
+    lifecycle fixture is a trusted deterministic stand-in for S07, S08, and
+    S11 event producers and is never reachable through the API.
+
+    Args:
+        database: Workflow store file.
+        ledger: Simulator side-effect ledger file (independent of the store).
+        clock: Time source; defaults to the fixed fixture clock.
+        faults: Scripted simulator outcomes for fault injection.
+        retry: Dispatch timeout and retry policy.
+        retention: Audit retention policy.
+        sleep: Backoff sleeper; defaults to no wait in deterministic mode.
+        checkpoint: Interruption hook for restart demonstrations.
+
+    Returns:
+        The composed runtime. Every call reopens SQLite, so a fresh process
+        composing the same files sees exactly the committed state.
+    """
+    now = clock if clock is not None else fixture_clock
+    store = SqliteWorkflowStore(database)
+    service = WorkflowService(
+        store,
+        mode=Mode.DETERMINISTIC,
+        clock=now,
+        allow_fixture_events=True,
+        retention=retention,
+    )
+    security = compose_security(
+        clock=now,
+        workflows=service,
+        participation=service,
+        workflow_service=service,
+    )
+    simulator = SqliteActionSimulator(ledger, faults)
+    coordinator = DispatchCoordinator(
+        service,
+        simulator,
+        policy=retry,
+        sleep=sleep if sleep is not None else (lambda seconds: None),
+        checkpoint=checkpoint,
+    )
+    return WorkflowRuntime(
+        security,
+        store,
+        service,
+        coordinator,
+        simulator,
+        DeterministicLifecycleFixture(service),
     )
