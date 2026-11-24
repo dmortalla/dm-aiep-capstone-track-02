@@ -487,3 +487,19 @@ class KnowledgeIndexPort(Protocol):
     def documents(self, tenant_id: str) -> Sequence[tuple[str, int]]:
         """Return the tenant's indexed (source URI, version) pairs."""
         ...
+
+
+# --- S06: MCP transport port (ADR-008) ----------------------------------------
+
+
+class McpTransport(Protocol):
+    """Carries one JSON-RPC 2.0 message to an MCP server and returns its reply.
+
+    The credential travels beside the message (like an HTTP authorization
+    header), never inside the JSON payload, so it cannot reach tool arguments,
+    results, model input, or audit records.
+    """
+
+    def exchange(self, message: str, *, credential: str | None) -> str:
+        """Send one serialized request and return the serialized response."""
+        ...

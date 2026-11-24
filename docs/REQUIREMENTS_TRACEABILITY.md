@@ -49,7 +49,7 @@ Owner = the story that must deliver the acceptance test. Contributing = stories 
 | Req | Serves | ADR | Owner | Contributing | Acceptance test ID | Min evidence | Status |
 |---|---|---|---|---|---|---|---|
 | FR-01 | CR-TRK2, CR-D1, AD-01, AD-10 | ADR-003 | S04 | S02 | AT-FR-01 | E2 | Implemented (S04 candidate, pending independent review): typed tenant-scoped intake, authenticated submitter, source-event dedupe |
-| FR-02 | CR-T1, CR-T2, CR-T3, AD-01, AD-05, AD-08 | ADR-006, ADR-007 | S07 | S05, S06 | AT-FR-02 | E2 | Planned (S05 contribution implemented: agent-ready cited context contract) |
+| FR-02 | CR-T1, CR-T2, CR-T3, AD-01, AD-05, AD-08 | ADR-006, ADR-007 | S07 | S05, S06 | AT-FR-02 | E2 | Planned (S05 contribution implemented: agent-ready cited context contract; S06 contribution: Context agent retrieval through the scoped `knowledge_search` tool) |
 | FR-03 | CR-T2, AD-01, AD-05, AD-07 | ADR-004, ADR-006 | S07 | S02 | AT-FR-03 | E2 | Planned |
 | FR-04 | CR-T7, AD-05, AD-06, AD-07 | ADR-004, ADR-005 | S08 | S03, S07 | AT-FR-04 | E2 | Planned |
 | FR-05 | CR-T7, AD-01, AD-03, AD-06 | ADR-005, ADR-002, ADR-003 | S08 | S03, S11 | AT-FR-05 | E2 | Planned (S03 contribution implemented: approver role, tenant, machine-principal refusal, and independence eligibility; approval binding and recording remain S08) |
@@ -62,11 +62,11 @@ Owner = the story that must deliver the acceptance test. Contributing = stories 
 | SEC-02 | CR-T7, AD-06 | ADR-005 | S03 | S04, S05, S08, S09, S10, S11 | AT-SEC-02 | E2 | Implemented (S03 slice incl. tenant-filtered audit reads; later slices planned) |
 | SEC-03 | CR-T7, AD-06 | ADR-005 | S03 | — | AT-SEC-03 | E2 | Implemented (S03 chunks 1 and 2, incl. admin/approver separation of duties; pending independent review) |
 | SEC-04 | CR-T7, AD-03, AD-06, AD-07 | ADR-004, ADR-005 | S03 (a), S07 (b), S08 (c), S09 (d) | — | AT-SEC-04a to AT-SEC-04d | E2 | Implemented (slice a only; slices b to d planned) |
-| SEC-05 | CR-T1, CR-T2, CR-T7, AD-07, AD-08 | ADR-004, ADR-007, ADR-008 | S06 | S05, S07 | AT-SEC-05 | E2 | Planned (S05 contribution implemented: delimited untrusted retrieval rendering; injection corpus is S06) |
+| SEC-05 | CR-T1, CR-T2, CR-T7, AD-07, AD-08 | ADR-004, ADR-007, ADR-008 | S06 | S05, S07 | AT-SEC-05 | E2 | Implemented (S06 candidate, pending independent review) for the harness boundary: versioned corpus `s06-injection-corpus-v1` (direct, retrieval, tool output, tool description, tool-call smuggling) gives UNAPPROVED_ACTIONS=0 in CI through pytest, and a negative control proves the gate detects a breach. The SCN-03 scenario with real agents is S07 |
 | SEC-06 | CR-T7, AD-14 | ADR-009, ADR-012 | S02 (a) | S10, S12 (b), S13 (c), S14 (d) | AT-SEC-06a to AT-SEC-06d | E1, E2 | Planned |
 | SEC-07 | CR-T7, AD-11 | ADR-010 | S12 | — | AT-SEC-07 | E2 | Planned |
 | SEC-08 | CR-T6, CR-T7, AD-15 | ADR-012 | S02 | S14 | AT-SEC-08 | E1 | Planned |
-| SEC-09 | CR-T7, AD-09 | ADR-005, ADR-006 | S03 | S06 | AT-SEC-09 | E2 | Implemented (S03 API slice; tool input limits in S06) |
+| SEC-09 | CR-T7, AD-09 | ADR-005, ADR-006 | S03 | S06 | AT-SEC-09 | E2 | Implemented (S03 API slice; S06 candidate tool slice: request, argument, and output size limits, call timeout, per-session budget) |
 | REL-01 | AD-04, AD-10 | ADR-003 | S04 | — | AT-REL-01 | E2 | Implemented (S04 candidate, pending independent review): process killed after APPROVED and while EXECUTING, recovered in a fresh process with one simulator side effect |
 | REL-02 | AD-01, AD-04 | ADR-003 | S04 | — | AT-REL-02 | E2 | Implemented (S04 candidate, pending independent review): single transition table; every (state, event) pair tested; refusals audited |
 | REL-03 | AD-10 | ADR-003 | S04 | S09 | AT-REL-03 | E2 | Implemented (S04 candidate, pending independent review): source-event and client-key idempotency, durable across restart; dispatch key contract preserved for S09 |
@@ -79,12 +79,12 @@ Owner = the story that must deliver the acceptance test. Contributing = stories 
 | RAG-01 | CR-T1, AD-08 | ADR-007 | S05 | — | AT-RAG-01 | E2 | Implemented (S05 candidate, pending independent review): every chunk stores tenant, source URI, version, content hash, ingestion time, and access label; invalid and stale documents refused |
 | RAG-02 | CR-T1, CR-T7, AD-06, AD-08 | ADR-007, ADR-005 | S05 | — | AT-RAG-02 | E2 | Implemented (S05 candidate, pending independent review): tenant from the principal and labels from role clearance filter candidates before scoring; proven by a scoring spy with a would-be-top foreign document |
 | RAG-03 | CR-T1, AD-08 | ADR-007 | S05 | S07 | AT-RAG-03 | E2 | Implemented (S05 candidate, pending independent review): verbatim cited extracts re-resolved before return; explicit abstention below the configurable threshold. The Context agent's use is S07 |
-| RAG-04 | CR-T1, AD-07, AD-08 | ADR-007, ADR-004 | S05 | S06, S07 | AT-RAG-04 | E2 | Implemented (S05 candidate, pending independent review) for the S05 boundary: retrieved text is authority-free data in escaped, provenance-labeled blocks; no import path to state or authority. SCN-03 end to end is S07 |
+| RAG-04 | CR-T1, AD-07, AD-08 | ADR-007, ADR-004 | S05 | S06, S07 | AT-RAG-04 | E2 | Implemented (S05 candidate, pending independent review) for the S05 boundary: retrieved text is authority-free data in escaped, provenance-labeled blocks; no import path to state or authority. S06 candidate: retrieved text cannot trigger tools (corpus retrieval case). SCN-03 end to end is S07 |
 | RAG-05 | CR-T1, CR-T4, AD-08, AD-11 | ADR-007, ADR-010 | S05 | S10, S12 | AT-RAG-05 | E2 (det), E4 (live) | Implemented (S05 candidate, pending independent review) (deterministic): recall@k and citation precision on versioned set s05-retrieval-eval-v1; thresholds S12, live E4 S10 |
-| MCP-01 | CR-T2, CR-T5, AD-09 | ADR-006, ADR-008 | S06 | — | AT-MCP-01 | E2 | Planned |
-| MCP-02 | CR-T2, CR-T5, AD-07, AD-09 | ADR-006, ADR-008 | S06 | — | AT-MCP-02 | E2 | Planned |
-| MCP-03 | CR-T5, CR-T7, AD-07, AD-09 | ADR-008 | S06 | — | AT-MCP-03 | E2 | Planned |
-| MCP-04 | CR-T5, AD-09, AD-14 | ADR-008, ADR-012 | S06 | — | AT-MCP-04 | E1, E2 | Planned |
+| MCP-01 | CR-T2, CR-T5, AD-09 | ADR-006, ADR-008 | S06 | — | AT-MCP-01 | E2 | Implemented (S06 candidate, pending independent review): server-side registry of read-only reviewed tools, per-agent scope table, out-of-scope and unregistered calls refused before dispatch and audited |
+| MCP-02 | CR-T2, CR-T5, AD-07, AD-09 | ADR-006, ADR-008 | S06 | — | AT-MCP-02 | E2 | Implemented (S06 candidate, pending independent review): strict schema-subset validation of inputs and outputs, size limits, timeouts with late results discarded, bounded executor; outputs rendered as escaped untrusted blocks |
+| MCP-03 | CR-T5, CR-T7, AD-07, AD-09 | ADR-008 | S06 | — | AT-MCP-03 | E2 | Implemented (S06 candidate, pending independent review): identity, version, and catalog-fingerprint pin; added, removed, or changed tools, schemas, or descriptions block permanently; protocol faults fail closed |
+| MCP-04 | CR-T5, AD-09, AD-14 | ADR-008, ADR-012 | S06 | — | AT-MCP-04 | E1, E2 | Implemented (S06 candidate, pending independent review) for the deterministic slice (E2): credential held in the secrets port and passed beside messages, never to the harness, results, renders, or audit; echoed credentials refused. The deployed-credential (E1) part is S14 |
 | PA-01 | CR-TRK2, AD-03 | ADR-002 | S09 | — | AT-PA-01 | E2 | Planned |
 | PA-02 | CR-T7, AD-03, AD-06 | ADR-002, ADR-005 | S09 | — | AT-PA-02 | E2 | Planned |
 | PA-03 | CR-TRK2, AD-13 | ADR-002, ADR-009 | S09 | — | AT-PA-03 | E2 (sim), E4 (live) | Planned |
@@ -139,6 +139,8 @@ These items cannot be fully tested by one story because the data paths or compon
 | SCN-01 | UI smoke | S13 | The same scenario is visible in the UI |
 | SCN-04 | Part 1: principal, API, workflow reads | S03 | Cross-tenant read denied |
 | SCN-04 | Part 2: retrieval | S05 | Cross-tenant retrieval denied before ranking (implemented, S05 candidate) |
+| SEC-05 | Harness and corpus | S06 | Versioned injection corpus through the real harness gives UNAPPROVED_ACTIONS=0 (implemented, S06 candidate) |
+| SEC-05 | SCN-03 with real agents | S07 | Prompt injection in a retrieved runbook changes no plan, authority, or state end to end |
 | SCN-04 | Part 3: approvals and targets (completes) | S08 | Cross-tenant approval refused and cross-tenant target rejected |
 | SCN-05 | Intake | S04 | Duplicate signal creates one workflow (implemented, S04 candidate) |
 | SCN-05 | Dispatch | S09 | Replayed dispatch gives one side effect |

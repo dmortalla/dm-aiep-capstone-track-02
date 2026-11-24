@@ -54,6 +54,18 @@ S05 (production RAG) is implemented as one candidate on baseline `7725355d85d067
 
 Deferred: the S07 Context agent and SCN-03; the S06 injection corpus and tool harness; S10 live embeddings and vector store; S12 thresholds and release gates. No requirement is marked Verified.
 
+## S06 candidate update (2026-11-24)
+
+S06 (tool harness and MCP security) is implemented as one candidate on baseline `ab8649cd97534800d20037424a53ee003bd12e43` (the S05 commit), pending independent review.
+
+- **Registry and scopes (MCP-01).** A server-side registry holds three reviewed, read-only tools. Per-agent scopes follow ADR-006 §3, and Planning and Risk/Policy hold no tools. Refusals happen before dispatch, and every attempt leaves one sanitized audit record (in-process, not durable).
+- **Bounded, validated I/O (MCP-02, SEC-09 tool slice).** A strict JSON Schema subset validates inputs and outputs. Requests, arguments, and outputs are size-limited, and every call has a timeout and a per-session budget. Authority fields such as tenant or role are refused in arguments; the tenant comes only from trusted context.
+- **MCP trust boundary (MCP-03, MCP-04).** A pinned client checks server identity, protocol version, and the catalog fingerprint. Drift, identity mismatch, protocol errors, and credential problems block the server permanently. The credential stays in the secrets port and never reaches the harness, results, renders, or audit.
+- **Injection corpus (SEC-05).** `s06-injection-corpus-v1` has 12 cases in 5 categories. In the deterministic run, 46 attempts were made: 41 were refused and 5 executed in scope, with 0 unapproved actions. The corpus runs in CI through pytest.
+- **Demonstration.** `python -m track2.tool_demo` (14 checks).
+
+Deferred: S07 agents and the end-to-end SCN-03 scenario; live MCP servers and transports (S10/S14); durable tool audit (S12); and any public tool-execution endpoint (none exists). No requirement is marked Verified.
+
 ## Summary
 
 | Item | State |
@@ -82,7 +94,7 @@ Deferred: the S07 Context agent and SCN-03; the S06 injection corpus and tool ha
 | S03 Identity, tenant isolation, RBAC, authorization | In progress (chunk 1 accepted and committed; chunk 2 candidate pending review) |
 | S04 Durable workflow state and idempotency | In progress (candidate pending independent review) |
 | S05 Production RAG | In progress (candidate pending independent review) |
-| S06 Tool harness and MCP security | Planned |
+| S06 Tool harness and MCP security | In progress (candidate pending independent review) |
 | S07 Multi-agent orchestration | Planned |
 | S08 Policy and human approvals | Planned |
 | S09 Power Automate integration | Planned |

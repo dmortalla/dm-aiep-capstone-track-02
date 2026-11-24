@@ -80,3 +80,33 @@ In a few seconds this runs the real platform:
 8. Recall@3 and citation precision are computed on the versioned labeled set `fixtures/rag/eval-v1.json`.
 
 Expect `overall=PASS (12/12 checks)`. Results go to `EVIDENCE/s05-rag-demo.json`. Everything is DETERMINISTIC: hashed lexical embeddings and an in-process index. The metrics are not live-embedding quality (S10), and S12 sets release thresholds. S05 is pending review and owner acceptance.
+
+## S06 tool harness and MCP security demonstration (candidate)
+
+DETERMINISTIC — NO EXTERNAL MCP SERVER. From the repository root, with the same environment:
+
+```powershell
+$env:PYTHONPATH = "src"
+.\.venv\Scripts\python.exe -m track2.tool_demo
+```
+
+In a few seconds this runs the real tool harness, the pinned MCP client, and the in-repository fixture MCP server:
+
+1. The reviewed catalog (`knowledge_search`, `service_status`, `recent_deployments`) and the per-agent scopes are printed. Planning and Risk/Policy hold no tools.
+2. The Context agent retrieves S05 cited evidence through `knowledge_search`, and an approved read-only MCP status lookup runs for the trusted context tenant only.
+3. A Planning agent tool call is refused before dispatch and audited.
+4. A server that adds an unreviewed `run_shell` tool, changes a schema or a description, or reports the wrong identity is blocked. Nothing reaches it.
+5. Malformed and oversized outputs are rejected. A slow call times out, and its late result is discarded.
+6. Tool-output injection stays in one escaped untrusted block, and the tool call smuggled inside it is refused.
+7. A credential canary never appears in renders, audit records, or output, and a server that echoes the credential is refused.
+8. The versioned injection corpus `fixtures/security/injection-corpus-v1.json` runs with `UNAPPROVED_ACTIONS=0`.
+
+Expect `overall=PASS (14/14 checks)`. Results go to `EVIDENCE/s06-tool-demo.json`. The same corpus gate runs in CI through `tests/test_s06_mcp.py`.
+
+Limits:
+
+- The MCP support is a small standard-library JSON-RPC 2.0 subset (`initialize`, `tools/list`, `tools/call`, protocol `2025-06-18`) over an in-process loopback transport. It is not a general MCP client, and no live MCP server has been validated.
+- There is no public tool-execution API endpoint.
+- The harness audit log is in-process only.
+- The attacker in the corpus is a deterministic adversarial proposer, not a real model. The end-to-end SCN-03 scenario with real agents is S07.
+- S06 is pending review and owner acceptance.
