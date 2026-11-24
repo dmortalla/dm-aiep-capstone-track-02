@@ -49,7 +49,7 @@ Owner = the story that must deliver the acceptance test. Contributing = stories 
 | Req | Serves | ADR | Owner | Contributing | Acceptance test ID | Min evidence | Status |
 |---|---|---|---|---|---|---|---|
 | FR-01 | CR-TRK2, CR-D1, AD-01, AD-10 | ADR-003 | S04 | S02 | AT-FR-01 | E2 | Implemented (S04 candidate, pending independent review): typed tenant-scoped intake, authenticated submitter, source-event dedupe |
-| FR-02 | CR-T1, CR-T2, CR-T3, AD-01, AD-05, AD-08 | ADR-006, ADR-007 | S07 | S05, S06 | AT-FR-02 | E2 | Planned |
+| FR-02 | CR-T1, CR-T2, CR-T3, AD-01, AD-05, AD-08 | ADR-006, ADR-007 | S07 | S05, S06 | AT-FR-02 | E2 | Planned (S05 contribution implemented: agent-ready cited context contract) |
 | FR-03 | CR-T2, AD-01, AD-05, AD-07 | ADR-004, ADR-006 | S07 | S02 | AT-FR-03 | E2 | Planned |
 | FR-04 | CR-T7, AD-05, AD-06, AD-07 | ADR-004, ADR-005 | S08 | S03, S07 | AT-FR-04 | E2 | Planned |
 | FR-05 | CR-T7, AD-01, AD-03, AD-06 | ADR-005, ADR-002, ADR-003 | S08 | S03, S11 | AT-FR-05 | E2 | Planned (S03 contribution implemented: approver role, tenant, machine-principal refusal, and independence eligibility; approval binding and recording remain S08) |
@@ -62,7 +62,7 @@ Owner = the story that must deliver the acceptance test. Contributing = stories 
 | SEC-02 | CR-T7, AD-06 | ADR-005 | S03 | S04, S05, S08, S09, S10, S11 | AT-SEC-02 | E2 | Implemented (S03 slice incl. tenant-filtered audit reads; later slices planned) |
 | SEC-03 | CR-T7, AD-06 | ADR-005 | S03 | — | AT-SEC-03 | E2 | Implemented (S03 chunks 1 and 2, incl. admin/approver separation of duties; pending independent review) |
 | SEC-04 | CR-T7, AD-03, AD-06, AD-07 | ADR-004, ADR-005 | S03 (a), S07 (b), S08 (c), S09 (d) | — | AT-SEC-04a to AT-SEC-04d | E2 | Implemented (slice a only; slices b to d planned) |
-| SEC-05 | CR-T1, CR-T2, CR-T7, AD-07, AD-08 | ADR-004, ADR-007, ADR-008 | S06 | S05, S07 | AT-SEC-05 | E2 | Planned |
+| SEC-05 | CR-T1, CR-T2, CR-T7, AD-07, AD-08 | ADR-004, ADR-007, ADR-008 | S06 | S05, S07 | AT-SEC-05 | E2 | Planned (S05 contribution implemented: delimited untrusted retrieval rendering; injection corpus is S06) |
 | SEC-06 | CR-T7, AD-14 | ADR-009, ADR-012 | S02 (a) | S10, S12 (b), S13 (c), S14 (d) | AT-SEC-06a to AT-SEC-06d | E1, E2 | Planned |
 | SEC-07 | CR-T7, AD-11 | ADR-010 | S12 | — | AT-SEC-07 | E2 | Planned |
 | SEC-08 | CR-T6, CR-T7, AD-15 | ADR-012 | S02 | S14 | AT-SEC-08 | E1 | Planned |
@@ -76,11 +76,11 @@ Owner = the story that must deliver the acceptance test. Contributing = stories 
 | AGT-01 | CR-T2, CR-T3, AD-05 | ADR-006 | S07 | — | AT-AGT-01 | E2 | Planned |
 | AGT-02 | CR-T3, AD-04, AD-05 | ADR-003, ADR-006 | S07 | — | AT-AGT-02 | E2 | Planned |
 | AGT-03 | CR-T2, AD-05, AD-07 | ADR-004, ADR-006 | S07 | — | AT-AGT-03 | E2 | Planned |
-| RAG-01 | CR-T1, AD-08 | ADR-007 | S05 | — | AT-RAG-01 | E2 | Planned |
-| RAG-02 | CR-T1, CR-T7, AD-06, AD-08 | ADR-007, ADR-005 | S05 | — | AT-RAG-02 | E2 | Planned |
-| RAG-03 | CR-T1, AD-08 | ADR-007 | S05 | S07 | AT-RAG-03 | E2 | Planned |
-| RAG-04 | CR-T1, AD-07, AD-08 | ADR-007, ADR-004 | S05 | S06, S07 | AT-RAG-04 | E2 | Planned |
-| RAG-05 | CR-T1, CR-T4, AD-08, AD-11 | ADR-007, ADR-010 | S05 | S10, S12 | AT-RAG-05 | E2 (det), E4 (live) | Planned |
+| RAG-01 | CR-T1, AD-08 | ADR-007 | S05 | — | AT-RAG-01 | E2 | Implemented (S05 candidate, pending independent review): every chunk stores tenant, source URI, version, content hash, ingestion time, and access label; invalid and stale documents refused |
+| RAG-02 | CR-T1, CR-T7, AD-06, AD-08 | ADR-007, ADR-005 | S05 | — | AT-RAG-02 | E2 | Implemented (S05 candidate, pending independent review): tenant from the principal and labels from role clearance filter candidates before scoring; proven by a scoring spy with a would-be-top foreign document |
+| RAG-03 | CR-T1, AD-08 | ADR-007 | S05 | S07 | AT-RAG-03 | E2 | Implemented (S05 candidate, pending independent review): verbatim cited extracts re-resolved before return; explicit abstention below the configurable threshold. The Context agent's use is S07 |
+| RAG-04 | CR-T1, AD-07, AD-08 | ADR-007, ADR-004 | S05 | S06, S07 | AT-RAG-04 | E2 | Implemented (S05 candidate, pending independent review) for the S05 boundary: retrieved text is authority-free data in escaped, provenance-labeled blocks; no import path to state or authority. SCN-03 end to end is S07 |
+| RAG-05 | CR-T1, CR-T4, AD-08, AD-11 | ADR-007, ADR-010 | S05 | S10, S12 | AT-RAG-05 | E2 (det), E4 (live) | Implemented (S05 candidate, pending independent review) (deterministic): recall@k and citation precision on versioned set s05-retrieval-eval-v1; thresholds S12, live E4 S10 |
 | MCP-01 | CR-T2, CR-T5, AD-09 | ADR-006, ADR-008 | S06 | — | AT-MCP-01 | E2 | Planned |
 | MCP-02 | CR-T2, CR-T5, AD-07, AD-09 | ADR-006, ADR-008 | S06 | — | AT-MCP-02 | E2 | Planned |
 | MCP-03 | CR-T5, CR-T7, AD-07, AD-09 | ADR-008 | S06 | — | AT-MCP-03 | E2 | Planned |
@@ -91,7 +91,7 @@ Owner = the story that must deliver the acceptance test. Contributing = stories 
 | PA-04 | CR-TRK2, CR-D1 | ADR-002, ADR-012 | S09 | S14 | AT-PA-04 | E4 | Planned |
 | OBS-01 | CR-T4, AD-11 | ADR-010 | S12 | — | AT-OBS-01 | E2 | Planned |
 | OBS-02 | CR-T4, AD-11 | ADR-010 | S12 | — | AT-OBS-02 | E2 | Planned |
-| EVAL-01 | CR-T4, AD-11 | ADR-010 | S12 | S05 | AT-EVAL-01 | E2 | Planned |
+| EVAL-01 | CR-T4, AD-11 | ADR-010 | S12 | S05 | AT-EVAL-01 | E2 | Planned (S05 contribution implemented: retrieval metrics report consumable by the S12 harness) |
 | EVAL-02 | CR-D3, AD-11, AD-13 | ADR-010, ADR-009 | S12 | — | AT-EVAL-02 | E3 (det), E4 (live) | Planned |
 | SLO-01 | CR-T4, AD-11 | ADR-010 | S12 | S14 | AT-SLO-01 | E3, E5 | Planned |
 | COST-01 | CR-T4, CR-T7, AD-11, AD-14 | ADR-010, ADR-009 | S12 | S10 | AT-COST-01 | E2 | Planned |
@@ -138,7 +138,7 @@ These items cannot be fully tested by one story because the data paths or compon
 | SCN-01 | Span tree | S12 | OBS-01 span tree for the same scenario |
 | SCN-01 | UI smoke | S13 | The same scenario is visible in the UI |
 | SCN-04 | Part 1: principal, API, workflow reads | S03 | Cross-tenant read denied |
-| SCN-04 | Part 2: retrieval | S05 | Cross-tenant retrieval denied before ranking |
+| SCN-04 | Part 2: retrieval | S05 | Cross-tenant retrieval denied before ranking (implemented, S05 candidate) |
 | SCN-04 | Part 3: approvals and targets (completes) | S08 | Cross-tenant approval refused and cross-tenant target rejected |
 | SCN-05 | Intake | S04 | Duplicate signal creates one workflow (implemented, S04 candidate) |
 | SCN-05 | Dispatch | S09 | Replayed dispatch gives one side effect |

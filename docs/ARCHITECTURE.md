@@ -276,6 +276,13 @@ Rules that cross every boundary:
 - Context outputs cite chunks, and the agent abstains when evidence is weak (RAG-03).
 - Retrieved text is wrapped as untrusted data and cannot trigger tools (RAG-04).
 - Deterministic mode: an in-repository fixture corpus with deterministic embeddings (for example hashed vectors) and in-process index. Live mode: Vertex AI embeddings and a GCP vector store (**proposed**: pgvector on Cloud SQL for PostgreSQL, so state and vectors share one managed store; confirmed in S05/S10).
+- **S05 implementation (deterministic).**
+  - **Service and ports.** `track2.rag.KnowledgeService` sits behind `EmbeddingPort` and `KnowledgeIndexPort`, whose search contract is filter-then-rank. The adapters are `adapters/knowledge_index.py`: a hashed embedder and a tenant-partitioned in-process index.
+  - **Fixtures.** The corpus is `fixtures/rag/corpus-v1.json` and the labeled evaluation set is `fixtures/rag/eval-v1.json`.
+  - **API.** `POST /v1/knowledge/context` takes a query or an S04 workflow and requires `knowledge.retrieve` (viewer, operator, approver). Readable access labels come from role clearance on the server: operators also read `restricted`.
+  - **Grounding.** Claims are query-matching verbatim extracts from the excerpt returned to the caller. Citation resolution checks the complete accessible chunk, including provenance. The service abstains below the threshold (0.25, calibrated on corpus v1) or when no displayed excerpt supports an extract.
+  - **Model input.** Evidence is rendered for models as escaped, provenance-labeled untrusted blocks, separate from trusted instructions.
+  - **Not chosen yet.** The production vector store is still undecided.
 
 ## 9. Tool harness and MCP
 

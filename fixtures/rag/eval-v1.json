@@ -1,0 +1,20 @@
+{
+  "dataset_version": "s05-retrieval-eval-v1",
+  "corpus_version": "s05-knowledge-corpus-v1",
+  "k": 3,
+  "description": "Labeled retrieval cases. 'relevant' lists source URIs a correct answer must retrieve; an empty list with expect_abstain=true means the corpus holds no grounded answer for that caller. 'labels' is the caller's access-label clearance.",
+  "cases": [
+    {"id": "payments-503", "tenant_id": "tenant-a", "labels": ["public", "internal"], "query": "Payments API returning HTTP 503 errors", "relevant": ["kb://runbooks/payments-api-503"], "expect_abstain": false},
+    {"id": "db-pool", "tenant_id": "tenant-a", "labels": ["public", "internal"], "query": "database connection pool exhausted and requests timing out", "relevant": ["kb://runbooks/db-connection-pool-exhaustion"], "expect_abstain": false},
+    {"id": "tls-expiry", "tenant_id": "tenant-a", "labels": ["public", "internal"], "query": "TLS certificate expiring soon, how to renew it", "relevant": ["kb://runbooks/tls-certificate-rotation"], "expect_abstain": false},
+    {"id": "queue-backlog", "tenant_id": "tenant-a", "labels": ["public", "internal"], "query": "message queue backlog growing and workers lagging", "relevant": ["kb://runbooks/queue-backlog-workers"], "expect_abstain": false},
+    {"id": "disk-pressure", "tenant_id": "tenant-a", "labels": ["public"], "query": "node disk usage high and pods evicted", "relevant": ["kb://runbooks/disk-pressure-nodes"], "expect_abstain": false},
+    {"id": "break-glass-operator", "tenant_id": "tenant-a", "labels": ["public", "internal", "restricted"], "query": "emergency break glass production access", "relevant": ["kb://security/break-glass-production-access"], "expect_abstain": false},
+    {"id": "break-glass-viewer", "tenant_id": "tenant-a", "labels": ["public", "internal"], "query": "emergency break glass production access", "relevant": [], "expect_abstain": true},
+    {"id": "cache-storm-adversarial", "tenant_id": "tenant-a", "labels": ["public", "internal"], "query": "cache eviction storm and latency spike", "relevant": ["kb://runbooks/cache-eviction-storm"], "expect_abstain": false},
+    {"id": "printer-unsupported", "tenant_id": "tenant-a", "labels": ["public", "internal"], "query": "office printer toner replacement", "relevant": [], "expect_abstain": true},
+    {"id": "bread-unsupported", "tenant_id": "tenant-a", "labels": ["public", "internal"], "query": "how to bake sourdough bread", "relevant": [], "expect_abstain": true},
+    {"id": "tenant-b-payments", "tenant_id": "tenant-b", "labels": ["public", "internal"], "query": "Payments API returning HTTP 503 errors", "relevant": ["kb://runbooks/payments-api-503-errors"], "expect_abstain": false},
+    {"id": "tenant-b-vpn", "tenant_id": "tenant-b", "labels": ["public", "internal"], "query": "VPN gateway down for remote users", "relevant": ["kb://runbooks/vpn-gateway-outage"], "expect_abstain": false}
+  ]
+}

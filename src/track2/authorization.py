@@ -63,6 +63,7 @@ class Operation(StrEnum):
     WORKFLOW_READ = "workflow.read"
     WORKFLOW_LIST = "workflow.list"
     WORKFLOW_ESCALATE = "workflow.escalate"
+    KNOWLEDGE_RETRIEVE = "knowledge.retrieve"
     SIGNAL_SUBMIT = "signal.submit"
     TARGET_CHECK = "target.check"
     APPROVAL_DECIDE = "approval.decide"
@@ -85,6 +86,7 @@ OPERATION_RESOURCE: Mapping[Operation, ResourceType] = MappingProxyType(
         Operation.WORKFLOW_READ: ResourceType.WORKFLOW,
         Operation.WORKFLOW_LIST: ResourceType.TENANT,
         Operation.WORKFLOW_ESCALATE: ResourceType.WORKFLOW,
+        Operation.KNOWLEDGE_RETRIEVE: ResourceType.TENANT,
         Operation.SIGNAL_SUBMIT: ResourceType.TENANT,
         Operation.TARGET_CHECK: ResourceType.TARGET,
         Operation.APPROVAL_DECIDE: ResourceType.WORKFLOW,
@@ -121,7 +123,13 @@ so role administration can never be turned into approval authority.
 
 PERMISSION_MATRIX: Mapping[Role, frozenset[Operation]] = MappingProxyType(
     {
-        Role.VIEWER: frozenset({Operation.WORKFLOW_READ, Operation.WORKFLOW_LIST}),
+        Role.VIEWER: frozenset(
+            {
+                Operation.WORKFLOW_READ,
+                Operation.WORKFLOW_LIST,
+                Operation.KNOWLEDGE_RETRIEVE,
+            }
+        ),
         Role.OPERATOR: frozenset(
             {
                 Operation.WORKFLOW_READ,
@@ -129,6 +137,7 @@ PERMISSION_MATRIX: Mapping[Role, frozenset[Operation]] = MappingProxyType(
                 Operation.WORKFLOW_ESCALATE,
                 Operation.SIGNAL_SUBMIT,
                 Operation.TARGET_CHECK,
+                Operation.KNOWLEDGE_RETRIEVE,
             }
         ),
         Role.APPROVER: frozenset(
@@ -136,6 +145,7 @@ PERMISSION_MATRIX: Mapping[Role, frozenset[Operation]] = MappingProxyType(
                 Operation.WORKFLOW_READ,
                 Operation.WORKFLOW_LIST,
                 Operation.APPROVAL_DECIDE,
+                Operation.KNOWLEDGE_RETRIEVE,
             }
         ),
         Role.ADMIN: frozenset(
@@ -509,7 +519,10 @@ class Authorizer:
             raise _Denied(Reason.HUMAN_ONLY_OPERATION)
         actor_roles = self._check_roles(principal, op)
         if resource is None:
-            return Evaluation(context.decision(Effect.ALLOW, Reason.ALLOWED))
+            return Evaluation(
+                context.decision(Effect.ALLOW, Reason.ALLOWED),
+                actor_roles=frozenset(role.value for role in actor_roles),
+            )
         tenant, resource_id = principal.tenant_id, resource.resource_id
         if resource.resource_type is ResourceType.WORKFLOW:
             workflow = _single_owned(

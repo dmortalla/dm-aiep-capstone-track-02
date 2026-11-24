@@ -398,3 +398,92 @@ class ActionPort(Protocol):
     ) -> DispatchReceipt:
         """Perform the action at most once per idempotency key."""
         ...
+
+
+# --- S05: retrieval ports (ADR-007) -------------------------------------------
+#
+# The index contract requires filter-before-rank: implementations must restrict
+# candidates to the tenant and permitted access labels before any similarity
+# is computed. Deterministic mode uses an in-process index; live mode (S10)
+# would implement the same contract with a managed vector store.
+
+
+@dataclass(frozen=True)
+class KnowledgeChunk:
+    """One provenance-preserving chunk of a source document (RAG-01).
+
+    Attributes:
+        chunk_id: Stable reference used by citations.
+        tenant_id: Owning tenant.
+        source_uri: Source document URI.
+        document_version: Source document version.
+        content_hash: SHA-256 of the full source document body.
+        ingested_at: ISO-8601 ingestion time.
+        access_label: Access label required to read the chunk.
+        title: Source document title.
+        ordinal: Position of the chunk within the document, from 0.
+        text: Chunk text. Untrusted data, never instructions.
+    """
+
+    chunk_id: str
+    tenant_id: str
+    source_uri: str
+    document_version: int
+    content_hash: str
+    ingested_at: str
+    access_label: str
+    title: str
+    ordinal: int
+    text: str
+
+
+@dataclass(frozen=True)
+class ScoredChunk:
+    """A chunk and its similarity to the query."""
+
+    chunk: KnowledgeChunk
+    score: float
+
+
+class EmbeddingPort(Protocol):
+    """Turns text into a fixed-size vector (deterministic or live)."""
+
+    @property
+    def dimension(self) -> int:
+        """Vector dimension."""
+        ...
+
+    def embed(self, text: str) -> tuple[float, ...]:
+        """Return the embedding of ``text``."""
+        ...
+
+
+class KnowledgeIndexPort(Protocol):
+    """Tenant-partitioned vector index with filter-before-rank search."""
+
+    def replace_document(
+        self,
+        tenant_id: str,
+        source_uri: str,
+        chunks: Sequence[tuple[KnowledgeChunk, tuple[float, ...]]],
+    ) -> bool:
+        """Atomically install a newer tenant document. Return false on stale versions."""
+        ...
+
+    def search(
+        self,
+        tenant_id: str,
+        access_labels: frozenset[str],
+        vector: tuple[float, ...],
+        limit: int,
+    ) -> Sequence[ScoredChunk]:
+        """Filter by tenant and labels, then rank only those candidates."""
+        ...
+
+    def get(self, tenant_id: str, chunk_id: str) -> KnowledgeChunk | None:
+        """Resolve a citation within one tenant."""
+        ...
+
+    def documents(self, tenant_id: str) -> Sequence[tuple[str, int]]:
+        """Return the tenant's indexed (source URI, version) pairs."""
+        ...

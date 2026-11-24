@@ -29,6 +29,7 @@ from track2.identity import (
     is_identifier,
 )
 from track2.operations import AccessDenied, OperationUnavailable, SecureOperations
+from track2.rag import RagError
 from track2.workflow import (
     EventNotPermitted,
     IdempotencyConflict,
@@ -234,6 +235,8 @@ class ApiApp:
             return status, payload
         except OperationUnavailable:
             return 503, {"error": "operation_unavailable"}
+        except RagError:
+            return 400, {"error": "invalid_query"}
         except WorkflowError as error:
             status, code = _WORKFLOW_ERRORS.get(type(error), (400, "invalid_request"))
             return status, {"error": code}
@@ -250,6 +253,7 @@ class ApiApp:
             "/v1/audit": ("GET", self._read_audit),
             "/v1/signals": ("POST", self._mutation(environ, path, self._submit_signal)),
             "/v1/workflow-audit": ("GET", self._tenant_workflow_audit),
+            "/v1/knowledge/context": ("POST", self._knowledge_context),
         }
         sub = _WORKFLOW_SUBPATH.fullmatch(path)
         match = _WORKFLOW_PATH.fullmatch(path)
@@ -444,6 +448,31 @@ class ApiApp:
             return 200, {"events": [event.as_view() for event in events]}
 
         return read
+
+    def _knowledge_context(
+        self, principal: VerifiedPrincipal, body: _Body | None
+    ) -> _Response:
+        """Retrieve grounded, cited context (S05); read-only."""
+        fields = _require_fields(body, set(), {"query", "workflow_id", "top_k"})
+        query, workflow_id = fields.get("query"), fields.get("workflow_id")
+        top_k = fields.get("top_k", 3)
+        if (query is None) == (workflow_id is None):
+            raise _Reject(400, "invalid_field")
+        if query is not None and not isinstance(query, str):
+            raise _Reject(400, "invalid_field")
+        if workflow_id is not None and (
+            not isinstance(workflow_id, str) or not is_identifier(workflow_id)
+        ):
+            raise _Reject(400, "malformed_identifier")
+        if not isinstance(top_k, int) or not 1 <= top_k <= 5:
+            raise _Reject(400, "invalid_field")
+        context = self._operations.retrieve_context(
+            principal,
+            query=query if isinstance(query, str) else None,
+            workflow_id=workflow_id if isinstance(workflow_id, str) else None,
+            top_k=top_k,
+        )
+        return 200, {"context": context.as_view()}
 
     def _tenant_workflow_audit(
         self, principal: VerifiedPrincipal, body: _Body | None

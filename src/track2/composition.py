@@ -18,6 +18,13 @@ from track2.adapters.fixture_security import (
     FixtureWorkflowReader,
     fixture_clock,
 )
+from track2.adapters.knowledge_index import (
+    HashedEmbedder,
+    InMemoryKnowledgeIndex,
+    Similarity,
+    cosine,
+    tokens,
+)
 from track2.adapters.sqlite_store import SqliteWorkflowStore
 from track2.api import ApiApp
 from track2.audit import AuthorizationAuditLog
@@ -33,6 +40,7 @@ from track2.ports import (
     WorkflowParticipationSource,
     WorkflowReader,
 )
+from track2.rag import DEFAULT_CORPUS, IngestReport, KnowledgeService, load_corpus
 from track2.workflow import RetentionPolicy, WorkflowService
 
 
@@ -78,6 +86,7 @@ def compose_security(
     workflows: WorkflowReader | None = None,
     participation: WorkflowParticipationSource | None = None,
     workflow_service: WorkflowService | None = None,
+    knowledge: KnowledgeService | None = None,
 ) -> SecurityRuntime:
     """Wire identity, authorization, operations, and the API.
 
@@ -94,6 +103,7 @@ def compose_security(
         workflows: Workflow ownership source; defaults to the S03 fixtures.
         participation: Participation source; defaults to the S03 fixtures.
         workflow_service: Durable workflow service (S04), if composed.
+        knowledge: Retrieval service (S05), if composed.
 
     Returns:
         The composed security runtime with fresh fixture state.
@@ -138,6 +148,7 @@ def compose_security(
         on_decision=on_decision,
         audit=audit,
         workflow_service=workflow_service,
+        knowledge=knowledge,
     )
     api = ApiApp(verifier, operations, mode=mode, clock=now, audit=audit)
     return SecurityRuntime(
@@ -167,6 +178,7 @@ def compose_workflow_runtime(
     retention: RetentionPolicy | None = None,
     sleep: Callable[[float], None] | None = None,
     checkpoint: Checkpoint | None = None,
+    knowledge: KnowledgeService | None = None,
 ) -> WorkflowRuntime:
     """Wire the local deterministic durable workflow runtime (S04).
 
@@ -185,6 +197,7 @@ def compose_workflow_runtime(
         retention: Audit retention policy.
         sleep: Backoff sleeper; defaults to no wait in deterministic mode.
         checkpoint: Interruption hook for restart demonstrations.
+        knowledge: Retrieval service (S05) exposed through the same API.
 
     Returns:
         The composed runtime. Every call reopens SQLite, so a fresh process
@@ -204,6 +217,7 @@ def compose_workflow_runtime(
         workflows=service,
         participation=service,
         workflow_service=service,
+        knowledge=knowledge,
     )
     simulator = SqliteActionSimulator(ledger, faults)
     coordinator = DispatchCoordinator(
@@ -221,3 +235,48 @@ def compose_workflow_runtime(
         simulator,
         DeterministicLifecycleFixture(service),
     )
+
+
+@dataclass(frozen=True)
+class KnowledgeBase:
+    """A deterministic knowledge base built from a versioned corpus (S05)."""
+
+    service: KnowledgeService
+    index: InMemoryKnowledgeIndex
+    embedder: HashedEmbedder
+    dataset_version: str
+    report: IngestReport
+
+
+def build_knowledge_base(
+    corpus: Path = DEFAULT_CORPUS,
+    *,
+    clock: Clock | None = None,
+    similarity: Similarity = cosine,
+    threshold: float | None = None,
+) -> KnowledgeBase:
+    """Ingest a versioned corpus into the deterministic retrieval adapters.
+
+    Deterministic mode: hashed embeddings and an in-process, tenant-partitioned
+    index (ADR-007). Live embeddings and a managed vector store belong to S10
+    behind the same ports.
+
+    Args:
+        corpus: Versioned corpus file.
+        clock: Ingestion clock; defaults to the fixed fixture clock.
+        similarity: Scoring function (injectable to observe scoring).
+        threshold: Grounding threshold; defaults to the calibrated value.
+    """
+    loaded = load_corpus(corpus)
+    index = InMemoryKnowledgeIndex(similarity)
+    embedder = HashedEmbedder()
+    extra = {} if threshold is None else {"threshold": threshold}
+    service = KnowledgeService(
+        index,
+        embedder,
+        clock=clock if clock is not None else fixture_clock,
+        tokenize=tokens,
+        **extra,  # type: ignore[arg-type]
+    )
+    report = service.ingest(loaded.documents)
+    return KnowledgeBase(service, index, embedder, loaded.dataset_version, report)

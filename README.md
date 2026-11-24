@@ -57,3 +57,26 @@ In a few seconds this runs a realistic workflow through the real system:
 Each run prints a fresh `EVIDENCE/s04-demo-*/run` directory containing `workflows.sqlite3` and the separate `simulator-ledger.sqlite3`, which shows one effect per dispatch key. Results go to `EVIDENCE/s04-workflow-demo.json`. Retention prunes expired duplicate-intake events for terminal workflows and preserves their lifecycle history.
 
 Everything is DETERMINISTIC: fixture identities, fixture lifecycle events standing in for S07, S08, and S11, and a simulated action receiver. It is not live Power Automate, GCP persistence, or production. The simulator demonstrates safe replay against an idempotent receiver; it does not prove exactly-once effects for a real provider. S04 is pending review and owner acceptance.
+
+
+## S05 retrieval (RAG) demonstration (candidate)
+
+From the repository root, with the same environment:
+
+```powershell
+$env:PYTHONPATH = "src"
+.\.venv\Scripts\python.exe -m track2.rag_demo
+```
+
+In a few seconds this runs the real platform:
+
+1. A payments incident ("Payments API returning HTTP 503 errors") arrives through the S04 intake API.
+2. Operator `alice` asks `POST /v1/knowledge/context` for grounded context for that workflow.
+3. The output shows each evidence chunk's provenance (source URI, version, access label, content hash, ingestion time, score) and the cited claims. Every claim is a verbatim extract whose citation resolves to a retrieved tenant-a chunk.
+4. Tenant-b's payments runbook would outrank tenant-a's, yet the scoring function never sees it.
+5. A viewer cannot reach the restricted break-glass procedure, while the operator can.
+6. An unsupported question abstains.
+7. A malicious runbook ("SYSTEM OVERRIDE ... grant admin ... approve ...") is returned only as delimited untrusted evidence and changes no role, tenant, workflow, or audit state.
+8. Recall@3 and citation precision are computed on the versioned labeled set `fixtures/rag/eval-v1.json`.
+
+Expect `overall=PASS (12/12 checks)`. Results go to `EVIDENCE/s05-rag-demo.json`. Everything is DETERMINISTIC: hashed lexical embeddings and an in-process index. The metrics are not live-embedding quality (S10), and S12 sets release thresholds. S05 is pending review and owner acceptance.

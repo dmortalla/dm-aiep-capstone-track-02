@@ -60,7 +60,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 V = Operation
 EXPECTED_MATRIX: dict[Role, frozenset[Operation]] = {
-    Role.VIEWER: frozenset({V.WORKFLOW_READ, V.WORKFLOW_LIST}),
+    Role.VIEWER: frozenset({V.WORKFLOW_READ, V.WORKFLOW_LIST, V.KNOWLEDGE_RETRIEVE}),
     Role.OPERATOR: frozenset(
         {
             V.WORKFLOW_READ,
@@ -68,9 +68,12 @@ EXPECTED_MATRIX: dict[Role, frozenset[Operation]] = {
             V.WORKFLOW_ESCALATE,
             V.SIGNAL_SUBMIT,
             V.TARGET_CHECK,
+            V.KNOWLEDGE_RETRIEVE,
         }
     ),
-    Role.APPROVER: frozenset({V.WORKFLOW_READ, V.WORKFLOW_LIST, V.APPROVAL_DECIDE}),
+    Role.APPROVER: frozenset(
+        {V.WORKFLOW_READ, V.WORKFLOW_LIST, V.APPROVAL_DECIDE, V.KNOWLEDGE_RETRIEVE}
+    ),
     Role.ADMIN: frozenset(
         {V.WORKFLOW_READ, V.WORKFLOW_LIST, V.ROLE_ASSIGN, V.AUDIT_READ_TENANT}
     ),
@@ -85,6 +88,7 @@ RESOURCE_FOR: dict[Operation, ResourceRef | None] = {
     V.WORKFLOW_READ: ResourceRef(ResourceType.WORKFLOW, "wf-a-001"),
     V.WORKFLOW_LIST: None,
     V.WORKFLOW_ESCALATE: ResourceRef(ResourceType.WORKFLOW, "wf-a-001"),
+    V.KNOWLEDGE_RETRIEVE: None,
     V.SIGNAL_SUBMIT: None,
     V.TARGET_CHECK: ResourceRef(ResourceType.TARGET, "svc-a-web"),
     V.APPROVAL_DECIDE: ResourceRef(ResourceType.WORKFLOW, "wf-a-001"),

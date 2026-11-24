@@ -23,6 +23,7 @@ from track2.authorization import (
 from track2.contracts import WorkflowRecord
 from track2.identity import PrincipalKind, VerifiedPrincipal, is_identifier
 from track2.ports import RoleDirectory, StoreUnavailable, WorkflowReader
+from track2.rag import GroundedContext, KnowledgeService, RagError, clearance_for
 from track2.workflow import (
     Actor,
     ActorKind,
@@ -93,6 +94,7 @@ class SecureOperations:
         audit: AuthorizationAuditLog,
         on_decision: DecisionSink | None = None,
         workflow_service: WorkflowService | None = None,
+        knowledge: KnowledgeService | None = None,
     ) -> None:
         """Create the boundary.
 
@@ -105,6 +107,7 @@ class SecureOperations:
             audit: Required audit log for decisions and tenant reads.
             workflow_service: Durable workflow service (S04); absent in the
                 fixture-only S03 composition.
+            knowledge: Retrieval service (S05); absent unless composed.
         """
         self._authorizer = authorizer
         self._workflows = workflows
@@ -112,6 +115,7 @@ class SecureOperations:
         self._on_decision = on_decision
         self._audit = audit
         self._workflow_service = workflow_service
+        self._knowledge = knowledge
 
     def read_workflow(
         self, principal: VerifiedPrincipal, workflow_id: str
@@ -388,6 +392,71 @@ class SecureOperations:
                 actor, self._tenant(evaluation), owned, expected_version, idempotency
             )
         )
+
+    # --- S05 retrieval -------------------------------------------------------
+
+    def retrieve_context(
+        self,
+        principal: VerifiedPrincipal,
+        *,
+        query: str | None = None,
+        workflow_id: str | None = None,
+        top_k: int = 3,
+    ) -> GroundedContext:
+        """Retrieve cited context for a query or for an S04 workflow (RAG-02/03).
+
+        The tenant comes from the verified principal and the readable access
+        labels from the caller's current roles, both on the server. With a
+        ``workflow_id`` the query is derived from the authoritative workflow
+        record, which must belong to the caller's tenant.
+
+        Raises:
+            AccessDenied: If the caller may not retrieve, or may not read the
+                named workflow (foreign and missing look identical).
+            RagError: Sanitized query refusal.
+            OperationUnavailable: If a required source fails.
+        """
+        if (query is None) == (workflow_id is None):
+            raise RagError("invalid_query")
+        evaluation = self._require(principal, Operation.KNOWLEDGE_RETRIEVE)
+        tenant = self._tenant(evaluation)
+        if workflow_id is not None:
+            read = self._require(
+                principal,
+                Operation.WORKFLOW_READ,
+                ResourceRef(ResourceType.WORKFLOW, workflow_id),
+            )
+            owned = self._owned_workflow(read)
+            service = self._service()
+            snapshot = self._stored(lambda: service.get(tenant, owned))
+            query = f"{snapshot.kind.value} {snapshot.service} {snapshot.title}"
+        assert query is not None
+        if self._knowledge is None:
+            raise OperationUnavailable("Knowledge service unavailable")
+        try:
+            actor_id = evaluation.decision.principal_id
+            roles = evaluation.actor_roles
+            if (
+                actor_id is None
+                or roles is None
+                or roles != frozenset(self._roles.roles_for(actor_id, tenant))
+            ):
+                raise OperationUnavailable(
+                    "Retrieval roles changed during authorization"
+                )
+            labels = clearance_for(roles)
+        except OperationUnavailable:
+            raise
+        except RagError:
+            raise OperationUnavailable("Clearance unavailable") from None
+        except Exception:  # noqa: BLE001 - role source faults fail closed.
+            raise OperationUnavailable("Clearance unavailable") from None
+        try:
+            return self._knowledge.context(tenant, labels, query, top_k)
+        except RagError as error:
+            if error.code == "retrieval_unavailable":
+                raise OperationUnavailable("Retrieval unavailable") from None
+            raise
 
     def _service(self) -> WorkflowService:
         if self._workflow_service is None:

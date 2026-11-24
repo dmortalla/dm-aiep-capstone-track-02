@@ -41,6 +41,19 @@ S04 (durable workflow state and idempotency) is implemented as one candidate on 
 
 Approval and adapter events in S04 come from a labeled trusted deterministic fixture. Recorded approvals are S08, real dispatch is S09, and verification and compensation are S11. No requirement is marked Verified.
 
+## S05 candidate update (2026-11-22)
+
+S05 (production RAG) is implemented as one candidate on baseline `7725355d85d067a59d478959f34943c51474444a` (the S04 commit), pending independent review.
+
+- **Ingestion.** A versioned fixture corpus (`s05-knowledge-corpus-v1`, 9 documents across two tenants) is validated, deterministically chunked, and indexed with six-field provenance on every chunk.
+- **Retrieval.** The tenant comes from the verified principal and the readable access labels from role clearance. Both filter candidates **before** scoring; a scoring spy proves a would-be-top foreign document is never scored.
+- **Context.** Grounded context cites retrieved, authorized chunks and abstains explicitly when evidence is weak.
+- **Containment.** Retrieved text is authority-free data rendered in escaped, provenance-labeled blocks.
+- **Evaluation.** On `s05-retrieval-eval-v1` (12 cases, k=3, deterministic) the measured results are recall@3 1.0, citation precision 1.0, and abstention accuracy 1.0. These are deterministic lexical results on a small synthetic set, not live quality.
+- **Demonstration.** `python -m track2.rag_demo` (12 checks).
+
+Deferred: the S07 Context agent and SCN-03; the S06 injection corpus and tool harness; S10 live embeddings and vector store; S12 thresholds and release gates. No requirement is marked Verified.
+
 ## Summary
 
 | Item | State |
@@ -68,7 +81,7 @@ Approval and adapter events in S04 come from a labeled trusted deterministic fix
 | S02 Typed contracts and deterministic runtime | In progress |
 | S03 Identity, tenant isolation, RBAC, authorization | In progress (chunk 1 accepted and committed; chunk 2 candidate pending review) |
 | S04 Durable workflow state and idempotency | In progress (candidate pending independent review) |
-| S05 Production RAG | Planned |
+| S05 Production RAG | In progress (candidate pending independent review) |
 | S06 Tool harness and MCP security | Planned |
 | S07 Multi-agent orchestration | Planned |
 | S08 Policy and human approvals | Planned |
