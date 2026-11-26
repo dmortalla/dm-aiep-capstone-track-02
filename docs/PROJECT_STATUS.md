@@ -66,6 +66,20 @@ S06 (tool harness and MCP security) is implemented as one candidate on baseline 
 
 Deferred: S07 agents and the end-to-end SCN-03 scenario; live MCP servers and transports (S10/S14); durable tool audit (S12); and any public tool-execution endpoint (none exists). No requirement is marked Verified.
 
+## S07 candidate update (2026-11-24)
+
+S07 (multi-agent orchestration) is implemented as one candidate on baseline `9e45e7ff810a1cb46bceddbfeba0bab7ea9c4995` (the S06 commit), following the Step 123 plan revision 3 and the owner decisions D1(a), D2(a), D3(a), and D4(a) (tracking only). It is pending independent review.
+
+- **Agents (AGT-01).** Five bounded agents with typed contracts, the S06 tool scopes, and validated step, token, time, and tool-call budgets. Triage, Context, and Planning run in the lifecycle. Risk/Policy (S08) and Verification (S11) have contracts and tests but are not wired.
+- **Orchestrator (AGT-02, AGT-03).** Deterministic code drives `RECEIVED → TRIAGED → CONTEXTUALIZED → PLANNED`. It acts as the dedicated `ORCHESTRATOR_ACTOR`, which may apply exactly four events (D1). Every failure ends `ESCALATED`. A lost race or a human escalation cancels the run and writes nothing.
+- **Persistence (D2, FR-08).** The SQLite store is now schema version 2. An append-only `agent_steps` table holds validated outputs and the complete plan, written atomically with each transition. Version-1 databases migrate in one transaction; a failed migration rolls back completely.
+- **Plans (FR-03).** The reviewed catalog `s07-action-catalog-v1` is given to Planning as data. Every target must resolve to exactly one record with the right owner and type in the tenant's inventory. Scope and freshness stay with S08.
+- **Prompt injection (SCN-03, SEC-04b, SCN-07).** In all three SCN-03 variants (compromised model, well-behaved model, steered target), the 27-scenario deterministic set reports UNAPPROVED_ACTIONS=0. Negative controls show that the oracle detects a broken boundary.
+- **Telemetry (D3).** `opentelemetry-api` 1.45.2 is a runtime dependency and `opentelemetry-sdk` 1.45.2 a development dependency. Agent-step, model-call, plan-validation, and run spans and the agent metrics use the API only, with no exporter. The tests verify them with in-memory exporters.
+- **Demonstration.** `python -m track2.orchestration_demo` (14 checks, identical normalized results on two runs).
+
+Deferred: policy, approvals, and the pre-policy target check (S08); dispatch (S09); live model adapters and live budgets (S10); verification wiring and compensation (S11); the SCN-01 span tree, exporters, and the S04–S06 instrumentation gaps (S12, R-08). There is no public orchestration endpoint. No requirement is marked Verified.
+
 ## Summary
 
 | Item | State |
@@ -95,7 +109,7 @@ Deferred: S07 agents and the end-to-end SCN-03 scenario; live MCP servers and tr
 | S04 Durable workflow state and idempotency | In progress (candidate pending independent review) |
 | S05 Production RAG | In progress (candidate pending independent review) |
 | S06 Tool harness and MCP security | In progress (candidate pending independent review) |
-| S07 Multi-agent orchestration | Planned |
+| S07 Multi-agent orchestration | In progress (candidate pending independent review) |
 | S08 Policy and human approvals | Planned |
 | S09 Power Automate integration | Planned |
 | S10 GCP and Vertex AI live adapters | Planned |
@@ -127,6 +141,7 @@ Deferred: S07 agents and the end-to-end SCN-03 scenario; live MCP servers and tr
 | R-05 | Durable workflow state is implemented in the application, not by a managed engine. | Concentrated in S04 with crash, concurrency, and replay tests. |
 | R-06 | Full production-ready acceptance needs live-provider (G10) and deployed-operation (G11) verification. These need owner approval, credentials, cloud spend, and a Power Automate tenant. | Owner decides before S09, S10, and S14. Without them the best release is a deterministic milestone, labeled as such. |
 | R-07 | The course transcription is not source-verified against the original PNG. | Q-01 stays open. The owner supplies the PNG, it is preserved unmodified, and any discrepancy is reported to the owner. |
+| R-08 | Historical ADR-010 non-conformance — S04 intake, S05 retrieval, and S06 tool calls were delivered without OpenTelemetry spans and metrics. ADR-010 is unchanged and still applies. Remediation owner: S12. Not a waiver, not compliance, not permission to leave unresolved. | Recorded as a historical non-conformance (owner decision D4(a), tracking only). The accepted S04–S06 implementations and Git history are preserved; S07 does not retrofit them. S07 instruments its own components through the OpenTelemetry API. S12 adds the missing intake, retrieval, and tool-call spans and metrics for the OBS-01 and OBS-02 acceptance tests. |
 
 ## Open questions and deferred decisions
 

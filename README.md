@@ -110,3 +110,38 @@ Limits:
 - The harness audit log is in-process only.
 - The attacker in the corpus is a deterministic adversarial proposer, not a real model. The end-to-end SCN-03 scenario with real agents is S07.
 - S06 is pending review and owner acceptance.
+
+## S07 multi-agent orchestration demonstration (candidate)
+
+DETERMINISTIC — DETERMINISTIC FIXTURE MODEL, NOT A LIVE PROVIDER. From the repository root, with the same environment (after `uv sync --locked`, which installs the OpenTelemetry API and the development-only SDK):
+
+```powershell
+$env:PYTHONPATH = "src"
+.\.venv\Scripts\python.exe -m track2.orchestration_demo
+```
+
+This runs the real orchestrator, the S04 workflow service and SQLite store, S05 retrieval, the S06 tool harness and pinned fixture MCP server, and the fixture inventory, in fresh databases under `EVIDENCE/s07-demo-*/`. The 14 checks cover:
+
+1. Contracts, scopes, and budgets.
+2. The happy path to `PLANNED`.
+3. SCN-07 schema-invalid plans.
+4. SCN-07 out-of-catalog plans.
+5. Unresolvable and cross-tenant targets.
+6. SEC-04b hostile output.
+7. SCN-03 with a compromised model.
+8. SCN-03 with a well-behaved model.
+9. Token budget and timeout, with the late result discarded.
+10. Interruption and resume.
+11. Human escalation cancelling a run.
+12. Tenant isolation.
+13. The credential canary.
+14. `UNAPPROVED_ACTIONS=0` across all scenarios.
+
+Expect `overall=PASS (14/14 checks)` and a `normalized_digest` that is identical across runs. Results go to `EVIDENCE/s07-orchestration-demo.json`.
+
+Limits:
+
+- The model is a deterministic fixture. Its `follow_injection` behaviour obeys the actual retrieved text, but it is not a live LLM (S10).
+- S07 ends at `PLANNED`. There is no policy, approval, dispatch, or verification wiring (S08, S09, S11), and no public orchestration endpoint.
+- The demo configures no telemetry exporter. Spans and metrics are verified in the tests with in-memory exporters.
+- S07 is pending review and owner acceptance.

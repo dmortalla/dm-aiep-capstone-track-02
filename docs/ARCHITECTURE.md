@@ -206,6 +206,7 @@ Notes:
 - **Compensation approval** is bound to the exact compensation plan and version, tenant, target resource, action, and expiry. It is independent of the original approval, and failed, expired, or absent approval prevents dispatch.
 - **Target resources.** The target ownership and allowed-scope check (SEC-02) runs before policy evaluation, again before dispatch, and again before compensation dispatch.
 - **Idempotency keys.** Intake uses the source event ID, API mutations use a client key, dispatch uses hash(workflow ID, step ID, plan hash), and compensation dispatch uses a separate key hash(workflow ID, compensation step ID, compensation plan hash) in its own namespace (REL-03, FR-06).
+- **Orchestrator actor (S07, D1).** The S07 orchestrator applies `TRIAGE_COMPLETED`, `CONTEXT_COMPLETED`, `PLAN_PROPOSED`, and `ESCALATE` as the single equality-checked `ORCHESTRATOR_ACTOR`. It can never apply policy, approval, dispatch, verification, or compensation events. Each event is committed atomically with the agent-step record that justifies it.
 
 ## 6. Agents
 
@@ -220,6 +221,26 @@ All five agents are bounded (ADR-006). The orchestrator calls them. They return 
 | Verification | Plan, dispatch result, independent observations | Verified / not verified with reasons | Read-only status tools | No. The workflow engine requests compensation approval, and compensation needs independent human approval. |
 
 Each agent has step, token, and time budgets. Going over a budget, an error, or invalid output sends the workflow to `ESCALATED` (AGT-03).
+
+- **S07 implementation (deterministic; DETERMINISTIC FIXTURE MODEL — NOT A LIVE PROVIDER).**
+  - **Modules.** The agents are `track2.agents.{triage, context, planning, risk_policy, verification}`, with shared contracts in `track2.agents.base`. They are pure modules: they build prompts and strictly parse replies. Agents import only `agents.base`, `action_catalog`, `tool_harness`, `rag`, and `contracts`. They never import the store, the workflow service, adapters, the orchestrator, or each other (AST test). `track2.orchestrator` is the only S07 component that advances state. `track2.action_catalog` holds the reviewed catalog and plan validation. `adapters/fixture_model.py` is the deterministic `AgentModelPort`. `composition.compose_orchestration_runtime` wires these components and refuses live mode.
+  - **Step loop.** The orchestrator:
+    1. Reads the tenant's workflow.
+    2. Picks the agent from a fixed table (`RECEIVED`→Triage, `TRIAGED`→Context, `CONTEXTUALIZED`→Planning).
+    3. Rebuilds the agent's input from persisted, validated step records.
+    4. Runs the agent under its budget.
+    5. Commits one transaction: the step record, its audit events, and the version-checked transition, or `ESCALATE`.
+  - **Model calls.** Model calls run on a bounded executor of two workers, with a per-step deadline. A timed-out call is abandoned and its late result discarded. Python threads cannot be killed, so when every worker is held by an abandoned call, further calls are refused. Token use is enforced as the larger of the reported count and `ceil(utf8_bytes/4)`. A typed transient failure is retried once within the step budget.
+  - **Output validation.** Replies must be strict JSON within a byte limit, contain no authority field at any depth, and match the role's shape exactly. Scalar leaves are checked with the S06 schema subset; `agents.base` adds only bounded arrays. Triage must name the signal's service. Context claims must cite evidence labels returned to the tenant, and the model cannot override a retrieval abstention.
+  - **Plans.** Plans use only catalog actions with valid parameters. Each target must resolve to exactly one tenant-owned inventory record of the right type. The plan hash covers the catalog version, the workflow, and the steps, never the rationale.
+  - **Untrusted content.** Signal titles, evidence, tool output, and earlier agent text reach models only inside escaped untrusted blocks. Instruction-like indicators are counted and audited as `untrusted_instruction_flagged`; this is evidence only, and containment does not depend on it.
+  - **Persistence.** `agent_steps` is an append-only table (SQLite schema v2; v1 migrates transactionally). Database triggers refuse update and delete and require a workflow owned by the row's tenant. It stores validated canonical output only, never raw model text or credentials.
+  - **Telemetry.** Telemetry uses the OpenTelemetry API only, with no-op providers by default and no exporter in source:
+    - Spans: `orchestration.run`, `agent.step` (`invoke_agent`), `chat <model>`, and `plan.validate`, each with workflow, tenant, and mode attributes.
+    - Metrics: `track2.agent.step.duration`, `track2.agent.steps`, `gen_ai.client.token.usage`, and `track2.agent.cost.estimate` (0.0, deterministic-fixture basis).
+    - Attribute keys come from a fixed allowlist, and values carry no prompt, evidence, output, title, or credential.
+    - The S04–S06 components remain uninstrumented, a historical non-conformance (PROJECT_STATUS R-08, S12).
+  - **Not in S07.** Risk/Policy wiring, policy, and approvals (S08); dispatch (S09); live models (S10); Verification wiring (S11). There is no public orchestration endpoint.
 
 ## 7. Trust boundaries
 

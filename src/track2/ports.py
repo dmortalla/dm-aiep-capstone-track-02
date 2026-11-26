@@ -266,6 +266,36 @@ class DispatchIntentRow:
     updated_at: str
 
 
+@dataclass(frozen=True)
+class AgentStepRow:
+    """One append-only agent-step record (S07, FR-08).
+
+    ``output_json`` holds only the application-validated canonical output
+    (never raw model text, never credentials); rejected and failed steps
+    carry only a sanitized reason code.
+    """
+
+    step_seq: int
+    tenant_id: str
+    workflow_id: str
+    agent_role: str
+    attempt: int
+    outcome: str
+    reason: str | None
+    output_json: str | None
+    output_sha256: str | None
+    plan_hash: str | None
+    catalog_version: str
+    input_tokens: int
+    output_tokens: int
+    tool_calls: int
+    latency_ms: int
+    injection_flags: int
+    model_label: str
+    mode: str
+    recorded_at: str
+
+
 class WorkflowTransaction(Protocol):
     """Atomic primitives available inside one store transaction."""
 
@@ -331,6 +361,16 @@ class WorkflowTransaction(Protocol):
         """Update a dispatch intent's status and attempt count."""
         ...
 
+    def append_agent_step(self, row: AgentStepRow) -> int:
+        """Append one agent-step record (S07); return its durable sequence."""
+        ...
+
+    def agent_steps_for(
+        self, tenant_id: str, workflow_id: str
+    ) -> Sequence[AgentStepRow]:
+        """Return the workflow's agent-step records in durable order (S07)."""
+        ...
+
 
 class WorkflowStore(Protocol):
     """Durable workflow state store (provider-independent)."""
@@ -355,6 +395,10 @@ class WorkflowStore(Protocol):
 
     def purge_audit(self, cutoff: str, terminal_states: Sequence[str]) -> int:
         """Delete expired duplicate telemetry for terminal workflows only."""
+        ...
+
+    def agent_steps(self, tenant_id: str, workflow_id: str) -> Sequence[AgentStepRow]:
+        """Return the workflow's agent-step records in durable order (S07)."""
         ...
 
 
@@ -502,4 +546,56 @@ class McpTransport(Protocol):
 
     def exchange(self, message: str, *, credential: str | None) -> str:
         """Send one serialized request and return the serialized response."""
+        ...
+
+
+# --- S07: role-aware agent model port -------------------------------------------
+
+
+@dataclass(frozen=True)
+class ModelRequest:
+    """One bounded model call for one agent task.
+
+    ``trusted_instructions`` is application text; ``untrusted_input`` holds
+    only escaped, delimited untrusted blocks (signal, evidence, tool output,
+    prior agent text). The model is never given credentials or authority.
+    """
+
+    agent_role: str
+    task: str
+    tenant_id: str
+    workflow_id: str
+    attempt: int
+    trusted_instructions: str
+    untrusted_input: str
+    max_output_tokens: int
+
+
+@dataclass(frozen=True)
+class ModelReply:
+    """Raw model text plus provider-reported usage. Untrusted."""
+
+    text: str
+    input_tokens: int
+    output_tokens: int
+
+
+class ModelUnavailable(Exception):
+    """A typed transient model failure; the call may be retried once."""
+
+
+class ModelTimeout(Exception):
+    """A provider-side timeout; treated as an agent timeout (never retried)."""
+
+
+class AgentModelPort(Protocol):
+    """Role-aware model used by S07 agents (fixture now, Vertex AI in S10)."""
+
+    @property
+    def model_label(self) -> str:
+        """Stable provenance label, for example ``fixture-agent-model@v1``."""
+        ...
+
+    def complete(self, request: ModelRequest) -> ModelReply:
+        """Return the model's raw reply for one request."""
         ...

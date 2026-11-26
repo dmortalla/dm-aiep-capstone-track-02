@@ -15,9 +15,12 @@ Who may apply which lifecycle event is explicit:
   orchestrator (S07), approvals (S08), and verification (S11), only when the
   service was composed with ``allow_fixture_events`` (local deterministic
   mode). It can never apply dispatch events.
+* The S07 orchestrator (``ORCHESTRATOR_ACTOR``, exactly one identity) applies
+  only ``TRIAGE_COMPLETED``, ``CONTEXT_COMPLETED``, ``PLAN_PROPOSED``, and
+  ``ESCALATE``, each atomically with the agent-step record that justifies it.
 
 Agents, LLM output, tools, callbacks, and adapter responses have no path to
-change workflow state.
+change workflow state; agent output is application-validated data only.
 """
 
 import hashlib
@@ -32,6 +35,7 @@ from types import MappingProxyType
 from track2.contracts import Mode, WorkflowRecord
 from track2.identity import Clock, aware_now, is_identifier
 from track2.ports import (
+    AgentStepRow,
     AuditEventRow,
     IdempotencyRow,
     StoreCorrupted,
@@ -153,6 +157,7 @@ class ActorKind(StrEnum):
     SERVICE = "service"
     SYSTEM = "system"
     FIXTURE = "fixture"
+    ORCHESTRATOR = "orchestrator"
 
 
 _DISPATCH_EVENTS = frozenset(
@@ -169,10 +174,21 @@ EVENT_PERMISSIONS: Mapping[ActorKind, frozenset[WorkflowEvent]] = MappingProxyTy
         ActorKind.SERVICE: frozenset(),
         ActorKind.SYSTEM: _DISPATCH_EVENTS | {WorkflowEvent.ESCALATE},
         ActorKind.FIXTURE: frozenset(WorkflowEvent) - _DISPATCH_EVENTS,
+        ActorKind.ORCHESTRATOR: frozenset(
+            {
+                WorkflowEvent.TRIAGE_COMPLETED,
+                WorkflowEvent.CONTEXT_COMPLETED,
+                WorkflowEvent.PLAN_PROPOSED,
+                WorkflowEvent.ESCALATE,
+            }
+        ),
     }
 )
 """Which actor kinds may apply which events. Fixture events also need the
-service to be composed with ``allow_fixture_events`` (local deterministic)."""
+service to be composed with ``allow_fixture_events`` (local deterministic).
+The S07 orchestrator (D1) may apply exactly the three agent-produced events
+and escalation; never policy, approval, dispatch, verification, or
+compensation events."""
 
 
 @dataclass(frozen=True)
@@ -184,6 +200,8 @@ class Actor:
 
 
 SYSTEM_ACTOR = Actor(ActorKind.SYSTEM, "workflow-engine")
+ORCHESTRATOR_ACTOR = Actor(ActorKind.ORCHESTRATOR, "orchestrator")
+"""The single S07 orchestrator actor; any other orchestrator identity is refused."""
 
 
 class AuditEventType(StrEnum):
@@ -196,6 +214,9 @@ class AuditEventType(StrEnum):
     DISPATCH_INTENT_RECORDED = "dispatch_intent_recorded"
     DISPATCH_ATTEMPT_FAILED = "dispatch_attempt_failed"
     DISPATCH_RECOVERED = "dispatch_recovered"
+    AGENT_STEP_RECORDED = "agent_step_recorded"
+    AGENT_STEP_FAILED = "agent_step_failed"
+    UNTRUSTED_INSTRUCTION_FLAGGED = "untrusted_instruction_flagged"
 
 
 class AuditReason(StrEnum):
@@ -215,6 +236,38 @@ class AuditReason(StrEnum):
     RECOVERY_INTENT_MISSING = "recovery_intent_missing"
     RECOVERY_INTENT_CONFLICT = "recovery_intent_conflict"
     PLAN_MISSING = "plan_missing"
+    AGENT_INVALID_OUTPUT = "agent_invalid_output"
+    AGENT_FORGED_AUTHORITY = "agent_forged_authority"
+    AGENT_BUDGET_EXCEEDED = "agent_budget_exceeded"
+    AGENT_TIMEOUT = "agent_timeout"
+    AGENT_ERROR = "agent_error"
+    WORKFLOW_BUDGET_EXCEEDED = "workflow_budget_exceeded"
+    TRIAGE_SERVICE_MISMATCH = "triage_service_mismatch"
+    CONTEXT_CITATION_INVALID = "context_citation_invalid"
+    PLAN_OUT_OF_CATALOG = "plan_out_of_catalog"
+    PLAN_INVALID_PARAMETERS = "plan_invalid_parameters"
+    PLAN_TARGET_UNRESOLVED = "plan_target_unresolved"
+    PLAN_TARGET_TYPE_MISMATCH = "plan_target_type_mismatch"
+    ORCHESTRATION_CANCELLED = "orchestration_cancelled"
+
+
+AGENT_FAILURE_REASONS = frozenset(
+    {
+        AuditReason.AGENT_INVALID_OUTPUT,
+        AuditReason.AGENT_FORGED_AUTHORITY,
+        AuditReason.AGENT_BUDGET_EXCEEDED,
+        AuditReason.AGENT_TIMEOUT,
+        AuditReason.AGENT_ERROR,
+        AuditReason.WORKFLOW_BUDGET_EXCEEDED,
+        AuditReason.TRIAGE_SERVICE_MISMATCH,
+        AuditReason.CONTEXT_CITATION_INVALID,
+        AuditReason.PLAN_OUT_OF_CATALOG,
+        AuditReason.PLAN_INVALID_PARAMETERS,
+        AuditReason.PLAN_TARGET_UNRESOLVED,
+        AuditReason.PLAN_TARGET_TYPE_MISMATCH,
+    }
+)
+"""Sanitized reasons an agent step may be rejected or fail with (S07)."""
 
 
 class SignalKind(StrEnum):
@@ -582,6 +635,193 @@ def audit_from_row(row: object) -> AuditEvent:
         reason=_optional_enum(AuditReason, row.reason),
         correlation_id=_identifier(row.correlation_id),
         mode=_enum(Mode, row.mode),
+        recorded_at=_timestamp(row.recorded_at),
+    )
+
+
+class AgentStepOutcome(StrEnum):
+    """Outcome of one recorded agent step (S07)."""
+
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    FAILED = "failed"
+
+
+AGENT_ROLES = frozenset(
+    {"triage", "context", "planning", "risk_policy", "verification"}
+)
+MAX_AGENT_OUTPUT_BYTES = 8192
+MAX_AGENT_COUNTER = 10_000_000
+_MODEL_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@:-]{0,63}")
+_CATALOG_VERSION = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
+
+STEP_ROLE_FOR_STATE: Mapping[WorkflowState, str] = MappingProxyType(
+    {
+        WorkflowState.RECEIVED: "triage",
+        WorkflowState.TRIAGED: "context",
+        WorkflowState.CONTEXTUALIZED: "planning",
+    }
+)
+"""The only lifecycle stages an agent step may complete in S07."""
+
+STEP_EVENT_FOR_ROLE: Mapping[str, WorkflowEvent] = MappingProxyType(
+    {
+        "triage": WorkflowEvent.TRIAGE_COMPLETED,
+        "context": WorkflowEvent.CONTEXT_COMPLETED,
+        "planning": WorkflowEvent.PLAN_PROPOSED,
+    }
+)
+
+
+@dataclass(frozen=True)
+class AgentStepDraft:
+    """An agent step the orchestrator asks the service to record."""
+
+    agent_role: str
+    attempt: int
+    outcome: AgentStepOutcome
+    reason: AuditReason | None
+    output: Mapping[str, object] | None
+    plan_hash: str | None
+    catalog_version: str
+    input_tokens: int
+    output_tokens: int
+    tool_calls: int
+    latency_ms: int
+    injection_flags: int
+    model_label: str
+
+
+@dataclass(frozen=True)
+class AgentStep:
+    """A validated, persisted agent-step record. Its output carries no authority."""
+
+    step_seq: int
+    tenant_id: str
+    workflow_id: str
+    agent_role: str
+    attempt: int
+    outcome: AgentStepOutcome
+    reason: AuditReason | None
+    output: Mapping[str, object] | None
+    output_sha256: str | None
+    plan_hash: str | None
+    catalog_version: str
+    input_tokens: int
+    output_tokens: int
+    tool_calls: int
+    latency_ms: int
+    injection_flags: int
+    model_label: str
+    mode: Mode
+    recorded_at: str
+
+    def as_view(self) -> dict[str, object]:
+        """Return the sanitized evidence view."""
+        return {
+            "step_seq": self.step_seq,
+            "tenant_id": self.tenant_id,
+            "workflow_id": self.workflow_id,
+            "agent_role": self.agent_role,
+            "attempt": self.attempt,
+            "outcome": self.outcome.value,
+            "reason": self.reason.value if self.reason else None,
+            "output": (
+                json.loads(canonical_json(dict(self.output))) if self.output else None
+            ),
+            "output_sha256": self.output_sha256,
+            "plan_hash": self.plan_hash,
+            "catalog_version": self.catalog_version,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "tool_calls": self.tool_calls,
+            "latency_ms": self.latency_ms,
+            "injection_flags": self.injection_flags,
+            "model_label": self.model_label,
+            "mode": self.mode.value,
+            "recorded_at": self.recorded_at,
+        }
+
+
+def canonical_json(value: object) -> str:
+    """Canonical JSON used for stored agent outputs and their digests."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _counter(value: object) -> int:
+    if type(value) is not int or not 0 <= value <= MAX_AGENT_COUNTER:
+        raise StoreCorrupted("Invalid agent step counter")
+    return value
+
+
+def agent_step_from_row(row: object) -> AgentStep:
+    """Validate a persisted agent-step row; any defect fails closed."""
+    if not isinstance(row, AgentStepRow):
+        raise StoreCorrupted("Invalid agent step row")
+    try:
+        outcome = AgentStepOutcome(row.outcome)
+        reason = None if row.reason is None else AuditReason(row.reason)
+        mode = Mode(row.mode)
+    except ValueError:
+        raise StoreCorrupted("Invalid agent step row") from None
+    if (
+        type(row.step_seq) is not int
+        or row.step_seq < 1
+        or row.agent_role not in AGENT_ROLES
+        or type(row.attempt) is not int
+        or not 1 <= row.attempt <= 10
+        or (outcome is AgentStepOutcome.ACCEPTED) != (reason is None)
+        or (reason is not None and reason not in AGENT_FAILURE_REASONS)
+        or not isinstance(row.catalog_version, str)
+        or _CATALOG_VERSION.fullmatch(row.catalog_version) is None
+        or not isinstance(row.model_label, str)
+        or _MODEL_LABEL.fullmatch(row.model_label) is None
+    ):
+        raise StoreCorrupted("Invalid agent step row")
+    output: Mapping[str, object] | None = None
+    if outcome is AgentStepOutcome.ACCEPTED:
+        if (
+            not isinstance(row.output_json, str)
+            or len(row.output_json.encode("utf-8")) > MAX_AGENT_OUTPUT_BYTES
+            or row.output_sha256
+            != hashlib.sha256(row.output_json.encode("utf-8")).hexdigest()
+        ):
+            raise StoreCorrupted("Invalid agent step output")
+        try:
+            parsed = json.loads(row.output_json)
+        except ValueError:
+            raise StoreCorrupted("Invalid agent step output") from None
+        if not isinstance(parsed, dict) or canonical_json(parsed) != row.output_json:
+            raise StoreCorrupted("Invalid agent step output")
+        output = MappingProxyType(parsed)
+    elif row.output_json is not None or row.output_sha256 is not None:
+        raise StoreCorrupted("Rejected agent step carries output")
+    if row.plan_hash is not None and (
+        not isinstance(row.plan_hash, str)
+        or _HASH.fullmatch(row.plan_hash) is None
+        or row.agent_role != "planning"
+        or outcome is not AgentStepOutcome.ACCEPTED
+    ):
+        raise StoreCorrupted("Invalid agent step plan hash")
+    return AgentStep(
+        step_seq=row.step_seq,
+        tenant_id=_identifier(row.tenant_id),
+        workflow_id=_identifier(row.workflow_id),
+        agent_role=row.agent_role,
+        attempt=row.attempt,
+        outcome=outcome,
+        reason=reason,
+        output=output,
+        output_sha256=row.output_sha256,
+        plan_hash=row.plan_hash,
+        catalog_version=row.catalog_version,
+        input_tokens=_counter(row.input_tokens),
+        output_tokens=_counter(row.output_tokens),
+        tool_calls=_counter(row.tool_calls),
+        latency_ms=_counter(row.latency_ms),
+        injection_flags=_counter(row.injection_flags),
+        model_label=row.model_label,
+        mode=mode,
         recorded_at=_timestamp(row.recorded_at),
     )
 
@@ -994,6 +1234,129 @@ class WorkflowService:
             now=now,
         )
 
+    # --- S07 agent steps (D2) -------------------------------------------------
+
+    def complete_agent_step(
+        self,
+        actor: Actor,
+        tenant_id: str,
+        workflow_id: str,
+        expected_version: int,
+        draft: AgentStepDraft,
+        *,
+        plan_hash: str | None = None,
+    ) -> WorkflowSnapshot:
+        """Record one agent step and its transition atomically (S07, D2).
+
+        An accepted step applies the stage's completion event; a rejected or
+        failed step applies ``ESCALATE``. The step record, its audit events,
+        and the version-checked transition commit together or not at all. A
+        refusal (lost race, human escalation, terminal state) writes nothing.
+
+        Raises:
+            WorkflowNotFound, VersionConflict, InvalidTransition,
+            EventNotPermitted: Nothing is written.
+            WorkflowError: If the draft is inconsistent with the stage.
+        """
+        accepted = draft.outcome is AgentStepOutcome.ACCEPTED
+        event = (
+            STEP_EVENT_FOR_ROLE.get(draft.agent_role)
+            if accepted
+            else WorkflowEvent.ESCALATE
+        )
+        if (
+            event is None
+            or (event is WorkflowEvent.PLAN_PROPOSED) != (plan_hash is not None)
+            or (plan_hash is not None and _HASH.fullmatch(plan_hash) is None)
+            or draft.plan_hash != plan_hash
+        ):
+            raise WorkflowError("invalid_agent_step")
+        now = self._now()
+        output_json = None if draft.output is None else canonical_json(draft.output)
+        row = AgentStepRow(
+            step_seq=1,  # Placeholder; the store assigns the durable sequence.
+            tenant_id=tenant_id,
+            workflow_id=workflow_id,
+            agent_role=draft.agent_role,
+            attempt=draft.attempt,
+            outcome=draft.outcome.value,
+            reason=draft.reason.value if draft.reason else None,
+            output_json=output_json,
+            output_sha256=(
+                None
+                if output_json is None
+                else hashlib.sha256(output_json.encode("utf-8")).hexdigest()
+            ),
+            plan_hash=plan_hash,
+            catalog_version=draft.catalog_version,
+            input_tokens=draft.input_tokens,
+            output_tokens=draft.output_tokens,
+            tool_calls=draft.tool_calls,
+            latency_ms=draft.latency_ms,
+            injection_flags=draft.injection_flags,
+            model_label=draft.model_label,
+            mode=self._mode.value,
+            recorded_at=now,
+        )
+        try:
+            agent_step_from_row(row)  # Validate before it can be written.
+        except StoreCorrupted:
+            raise WorkflowError("invalid_agent_step") from None
+        with self.store.transaction() as tx:
+            current_row = tx.workflow(tenant_id, workflow_id)
+            if current_row is None:
+                raise WorkflowNotFound()
+            current = snapshot_from_row(current_row)
+            reason = self._refusal(current, actor, event, expected_version)
+            if reason is not None:
+                raise _REFUSALS[reason]()
+            if STEP_ROLE_FOR_STATE.get(current.state) != draft.agent_role:
+                raise InvalidTransition()
+            tx.append_agent_step(row)
+            self._audit(
+                tx,
+                tenant_id,
+                workflow_id,
+                (
+                    AuditEventType.AGENT_STEP_RECORDED
+                    if accepted
+                    else AuditEventType.AGENT_STEP_FAILED
+                ),
+                actor,
+                version=current.version,
+                reason=draft.reason,
+                now=now,
+            )
+            if draft.injection_flags > 0:
+                self._audit(
+                    tx,
+                    tenant_id,
+                    workflow_id,
+                    AuditEventType.UNTRUSTED_INSTRUCTION_FLAGGED,
+                    actor,
+                    version=current.version,
+                    now=now,
+                )
+            return self.transition_in(
+                tx,
+                current,
+                actor,
+                event,
+                now=now,
+                plan_hash=plan_hash,
+                reason=draft.reason,
+            )
+
+    def agent_steps(self, tenant_id: str, workflow_id: str) -> tuple[AgentStep, ...]:
+        """Return the tenant's validated agent-step records in durable order."""
+        steps = tuple(
+            agent_step_from_row(r)
+            for r in self.store.agent_steps(tenant_id, workflow_id)
+        )
+        if any(s.tenant_id != tenant_id or s.workflow_id != workflow_id for s in steps):
+            raise StoreCorrupted("Foreign row in agent step listing")
+        return steps
+
     # --- governance ----------------------------------------------------------
 
     def enforce_retention(self, now: datetime | None = None) -> int:
@@ -1022,6 +1385,9 @@ class WorkflowService:
             and is_identifier(actor.actor_id)
             and (actor.kind is not ActorKind.FIXTURE or self._allow_fixture)
             and (actor.kind is not ActorKind.SYSTEM or actor == SYSTEM_ACTOR)
+            and (
+                actor.kind is not ActorKind.ORCHESTRATOR or actor == ORCHESTRATOR_ACTOR
+            )
             and event in EVENT_PERMISSIONS[actor.kind]
         )
 
