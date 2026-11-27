@@ -4,6 +4,7 @@ import json
 import secrets as secret_tokens
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 
 from opentelemetry.metrics import Meter
@@ -23,6 +24,12 @@ from track2.adapters.fixture_model import (
     FixtureAgentModel,
     ScenarioSet,
     load_scenarios,
+)
+from track2.adapters.fixture_policy import (
+    FixtureDecisionPolicy,
+    OverlayInventory,
+    OverlayScopePolicy,
+    ParticipationOverlay,
 )
 from track2.adapters.fixture_security import (
     FIXTURE_ISSUER,
@@ -45,8 +52,9 @@ from track2.adapters.knowledge_index import (
 from track2.adapters.sqlite_store import SqliteWorkflowStore
 from track2.agents.base import override_budgets
 from track2.api import ApiApp
+from track2.approvals import ApprovalService
 from track2.audit import AuthorizationAuditLog
-from track2.authorization import Authorizer
+from track2.authorization import Authorizer, PolicySource
 from track2.contracts import Mode
 from track2.dispatch import Checkpoint, DispatchCoordinator, RetryPolicy
 from track2.identity import Clock, DeploymentProfile, IdentityVerifier, ProfileError
@@ -56,6 +64,12 @@ from track2.orchestrator import (
     MAX_AGENT_STEPS_PER_RUN,
     MAX_TOKENS_PER_WORKFLOW,
     Orchestrator,
+)
+from track2.policy import (
+    APPROVAL_MAC_KEY,
+    DecisionPolicySource,
+    PolicyStage,
+    RecordSigner,
 )
 from track2.ports import (
     ModelPort,
@@ -121,6 +135,9 @@ def compose_security(
     participation: WorkflowParticipationSource | None = None,
     workflow_service: WorkflowService | None = None,
     knowledge: KnowledgeService | None = None,
+    inventory: ResourceInventory | None = None,
+    scope_policy: PolicySource | None = None,
+    approvals: Callable[[Authorizer, WorkflowService], ApprovalService] | None = None,
 ) -> SecurityRuntime:
     """Wire identity, authorization, operations, and the API.
 
@@ -138,6 +155,9 @@ def compose_security(
         participation: Participation source; defaults to the S03 fixtures.
         workflow_service: Durable workflow service (S04), if composed.
         knowledge: Retrieval service (S05), if composed.
+        inventory: Target inventory; defaults to the S03 fixture inventory.
+        scope_policy: Scope policy source; defaults to the S03 fixture policy.
+        approvals: Builds the S08 approval service over this authorizer.
 
     Returns:
         The composed security runtime with fresh fixture state.
@@ -166,8 +186,8 @@ def compose_security(
         principals=principals,
         roles=roles,
         workflows=workflows,
-        inventory=FixtureResourceInventory(),
-        policy=FixturePolicySource(),
+        inventory=inventory if inventory is not None else FixtureResourceInventory(),
+        policy=scope_policy if scope_policy is not None else FixturePolicySource(),
         participation=(
             participation if participation is not None else FixtureParticipationSource()
         ),
@@ -183,6 +203,11 @@ def compose_security(
         audit=audit,
         workflow_service=workflow_service,
         knowledge=knowledge,
+        approvals=(
+            approvals(authorizer, workflow_service)
+            if approvals is not None and workflow_service is not None
+            else None
+        ),
     )
     api = ApiApp(verifier, operations, mode=mode, clock=now, audit=audit)
     return SecurityRuntime(
@@ -595,6 +620,10 @@ def compose_orchestration_runtime(
     max_agent_steps: int = MAX_AGENT_STEPS_PER_RUN,
     max_workflow_tokens: int = MAX_TOKENS_PER_WORKFLOW,
     slow_seconds: float = 0.6,
+    inventory: ResourceInventory | None = None,
+    participation: WorkflowParticipationSource | None = None,
+    scope_policy: PolicySource | None = None,
+    approvals: Callable[[Authorizer, WorkflowService], ApprovalService] | None = None,
 ) -> OrchestrationRuntime:
     """Wire the deterministic S07 orchestration runtime.
 
@@ -617,6 +646,10 @@ def compose_orchestration_runtime(
         max_agent_steps: Per-workflow agent step cap.
         max_workflow_tokens: Per-workflow token cap.
         slow_seconds: Delay used by the fixture model's ``slow`` behaviour.
+        inventory: Shared target inventory (orchestrator and authorizer).
+        participation: Participation source; defaults to the workflow service.
+        scope_policy: Scope policy source; defaults to the S03 fixture policy.
+        approvals: Builds the S08 approval service over the authorizer.
 
     Raises:
         ValueError: If live mode is requested.
@@ -627,12 +660,18 @@ def compose_orchestration_runtime(
     store = SqliteWorkflowStore(database)
     service = WorkflowService(store, mode=mode, clock=now)
     knowledge = build_knowledge_base(clock=now)
+    shared_inventory = (
+        inventory if inventory is not None else FixtureResourceInventory()
+    )
     security = compose_security(
         clock=now,
         workflows=service,
-        participation=service,
+        participation=participation if participation is not None else service,
         workflow_service=service,
         knowledge=knowledge.service,
+        inventory=shared_inventory,
+        scope_policy=scope_policy,
+        approvals=approvals,
     )
     tools = build_tool_harness(
         mcp_mode,
@@ -642,12 +681,11 @@ def compose_orchestration_runtime(
     )
     scenarios_loaded = load_scenarios(scenarios)
     model = FixtureAgentModel(scenarios_loaded, slow_seconds=slow_seconds)
-    inventory = FixtureResourceInventory()
     orchestrator = Orchestrator(
         service,
         tools.harness,
         model,
-        inventory,
+        shared_inventory,
         budgets=override_budgets(budgets or {}),
         tracer=tracer,
         meter=meter,
@@ -664,7 +702,7 @@ def compose_orchestration_runtime(
         tools,
         scenarios_loaded,
         model,
-        inventory,
+        shared_inventory,
         orchestrator,
     )
 
@@ -672,3 +710,146 @@ def compose_orchestration_runtime(
 def scenario_set(path: Path = DEFAULT_SCENARIOS) -> ScenarioSet:
     """Load the versioned S07 scenario set (fixture model scripts)."""
     return load_scenarios(path)
+
+
+# --- S08: policy, risk, and human approvals ---------------------------------------
+
+S08_SCENARIOS = DEFAULT_SCENARIOS.with_name("agent-scenarios-s08-v1.json")
+"""Versioned S08 scenario set (fixture model scripts)."""
+
+
+@dataclass(frozen=True)
+class PolicyRuntime:
+    """The S07 runtime plus the S08 policy stage and approval service."""
+
+    orchestration: OrchestrationRuntime
+    policy: PolicyStage
+    approvals: ApprovalService
+    signer: RecordSigner
+    decision_policy: DecisionPolicySource
+    inventory: OverlayInventory
+    scope_policy: OverlayScopePolicy
+    participation: ParticipationOverlay
+
+    @property
+    def security(self) -> SecurityRuntime:
+        """The S03 security core (API, operations, authorizer)."""
+        return self.orchestration.security
+
+    @property
+    def service(self) -> WorkflowService:
+        """The S04 workflow service."""
+        return self.orchestration.service
+
+    def close(self) -> None:
+        """Release model and tool worker pools."""
+        self.orchestration.close()
+
+
+def synthetic_secrets(marker: str = "") -> SecretsPort:
+    """A fresh, random, SYNTHETIC approval MAC key held only in memory.
+
+    Never embedded in source or fixtures. Reuse the returned port to reopen
+    the same database (restart); a different key fails verification closed.
+    ``marker`` (a non-secret canary) is embedded so leak checks can search
+    for it without ever seeing the key.
+    """
+    prefix = f"synthetic-s08-{marker}-" if marker else "synthetic-s08-"
+    return EnvironmentSecrets(
+        {APPROVAL_MAC_KEY: prefix + secret_tokens.token_urlsafe(32)}
+    )
+
+
+def deterministic_now() -> datetime:
+    """The fixed deterministic fixture time (start of every demo clock)."""
+    return fixture_clock()
+
+
+def compose_policy_runtime(
+    database: Path,
+    *,
+    mode: Mode = Mode.DETERMINISTIC,
+    scenarios: Path = S08_SCENARIOS,
+    secrets: SecretsPort | None = None,
+    decision_policy: DecisionPolicySource | None = None,
+    budgets: Mapping[str, Mapping[str, object]] | None = None,
+    credential: str | None = None,
+    tracer: Tracer | None = None,
+    meter: Meter | None = None,
+    checkpoint: Callable[[str], None] | None = None,
+    clock: Clock | None = None,
+    slow_seconds: float = 0.6,
+) -> PolicyRuntime:
+    """Wire the deterministic S08 policy and approval runtime.
+
+    DETERMINISTIC FIXTURE MODEL — NOT A LIVE PROVIDER. Builds on the S07
+    orchestration runtime with one shared inventory, scope policy, and
+    participation source, so S07 plan validation, the S08 pre-policy target
+    check, and approver independence read the same authority. No dispatch
+    coordinator or action adapter is composed: S08 ends at ``APPROVED``.
+
+    The approval MAC key comes only from ``secrets`` (``APPROVAL_MAC_KEY``);
+    by default a fresh synthetic key is generated in memory. Telemetry
+    defaults to the OpenTelemetry API's no-op providers; no exporter is
+    configured. Live mode is refused.
+
+    Raises:
+        ValueError: If live mode is requested or the MAC key is unusable.
+    """
+    if mode is not Mode.DETERMINISTIC:
+        raise ValueError("Live mode is not implemented")
+    signer = RecordSigner(secrets if secrets is not None else synthetic_secrets())
+    if not signer.available():
+        raise ValueError("Approval MAC key unavailable")
+    rules = decision_policy if decision_policy is not None else FixtureDecisionPolicy()
+    inventory = OverlayInventory(FixtureResourceInventory())
+    scope = OverlayScopePolicy(FixturePolicySource())
+    participation = ParticipationOverlay()
+    holder: list[ApprovalService] = []
+
+    def build_approvals(
+        authorizer: Authorizer, workflows: WorkflowService
+    ) -> ApprovalService:
+        service = ApprovalService(
+            workflows, authorizer, rules, signer, tracer=tracer, meter=meter, mode=mode
+        )
+        holder.append(service)
+        return service
+
+    orchestration = compose_orchestration_runtime(
+        database,
+        mode=mode,
+        scenarios=scenarios,
+        budgets=budgets,
+        credential=credential,
+        tracer=tracer,
+        meter=meter,
+        clock=clock,
+        slow_seconds=slow_seconds,
+        inventory=inventory,
+        participation=participation,
+        scope_policy=scope,
+        approvals=build_approvals,
+    )
+    participation.bind(orchestration.service)
+    stage = PolicyStage(
+        orchestration.service,
+        orchestration.security.authorizer,
+        rules,
+        signer,
+        orchestration.orchestrator.advise,
+        tracer=tracer,
+        meter=meter,
+        mode=mode,
+        checkpoint=checkpoint,
+    )
+    return PolicyRuntime(
+        orchestration,
+        stage,
+        holder[0],
+        signer,
+        rules,
+        inventory,
+        scope,
+        participation,
+    )

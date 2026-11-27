@@ -18,15 +18,26 @@ Who may apply which lifecycle event is explicit:
 * The S07 orchestrator (``ORCHESTRATOR_ACTOR``, exactly one identity) applies
   only ``TRIAGE_COMPLETED``, ``CONTEXT_COMPLETED``, ``PLAN_PROPOSED``, and
   ``ESCALATE``, each atomically with the agent-step record that justifies it.
+* The S08 policy actor (``POLICY_ACTOR``, exactly one identity) applies only
+  the policy outcome events and ``ESCALATE``, each atomically with the policy
+  decision record (or the advisory step) that justifies it.
+* The S08 approval actor (``APPROVAL_ACTOR``, exactly one identity) applies
+  only the approval-state events and ``ESCALATE``. ``APPROVAL_GRANTED`` and
+  ``APPROVAL_REJECTED`` are applied only in the same transaction as the
+  verified, authenticated human's approval record; the human is recorded in
+  that record and its audit event. Humans still cannot apply approval events
+  directly (S04).
 
-Agents, LLM output, tools, callbacks, and adapter responses have no path to
-change workflow state; agent output is application-validated data only.
+The policy and approval actors are usable only through their dedicated
+service methods, never through ``apply_event`` or ``escalate``. Agents, LLM
+output, tools, callbacks, and adapter responses have no path to change
+workflow state; agent output is application-validated data only.
 """
 
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -36,8 +47,10 @@ from track2.contracts import Mode, WorkflowRecord
 from track2.identity import Clock, aware_now, is_identifier
 from track2.ports import (
     AgentStepRow,
+    ApprovalRow,
     AuditEventRow,
     IdempotencyRow,
+    PolicyDecisionRow,
     StoreCorrupted,
     WorkflowParticipation,
     WorkflowRow,
@@ -158,6 +171,8 @@ class ActorKind(StrEnum):
     SYSTEM = "system"
     FIXTURE = "fixture"
     ORCHESTRATOR = "orchestrator"
+    POLICY = "policy"
+    APPROVAL = "approval"
 
 
 _DISPATCH_EVENTS = frozenset(
@@ -182,13 +197,32 @@ EVENT_PERMISSIONS: Mapping[ActorKind, frozenset[WorkflowEvent]] = MappingProxyTy
                 WorkflowEvent.ESCALATE,
             }
         ),
+        ActorKind.POLICY: frozenset(
+            {
+                WorkflowEvent.POLICY_EVALUATED,
+                WorkflowEvent.POLICY_DENIED,
+                WorkflowEvent.NO_ACTION_REQUIRED,
+                WorkflowEvent.APPROVAL_REQUIRED,
+                WorkflowEvent.ESCALATE,
+            }
+        ),
+        ActorKind.APPROVAL: frozenset(
+            {
+                WorkflowEvent.APPROVAL_GRANTED,
+                WorkflowEvent.APPROVAL_REJECTED,
+                WorkflowEvent.APPROVAL_EXPIRED,
+                WorkflowEvent.APPROVAL_INVALID,
+                WorkflowEvent.ESCALATE,
+            }
+        ),
     }
 )
 """Which actor kinds may apply which events. Fixture events also need the
 service to be composed with ``allow_fixture_events`` (local deterministic).
 The S07 orchestrator (D1) may apply exactly the three agent-produced events
 and escalation; never policy, approval, dispatch, verification, or
-compensation events."""
+compensation events. The S08 policy and approval actors (H2) hold only their
+own outcome events plus escalation, and only through dedicated methods."""
 
 
 @dataclass(frozen=True)
@@ -202,6 +236,12 @@ class Actor:
 SYSTEM_ACTOR = Actor(ActorKind.SYSTEM, "workflow-engine")
 ORCHESTRATOR_ACTOR = Actor(ActorKind.ORCHESTRATOR, "orchestrator")
 """The single S07 orchestrator actor; any other orchestrator identity is refused."""
+POLICY_ACTOR = Actor(ActorKind.POLICY, "policy-engine")
+"""The single S08 policy actor (H2): policy outcome events only."""
+APPROVAL_ACTOR = Actor(ActorKind.APPROVAL, "approval-service")
+"""The single S08 approval actor (H2): approval-state events only, applied
+only after a verified human decision. It holds no human authority itself."""
+_DEDICATED_KINDS = frozenset({ActorKind.POLICY, ActorKind.APPROVAL})
 
 
 class AuditEventType(StrEnum):
@@ -217,6 +257,9 @@ class AuditEventType(StrEnum):
     AGENT_STEP_RECORDED = "agent_step_recorded"
     AGENT_STEP_FAILED = "agent_step_failed"
     UNTRUSTED_INSTRUCTION_FLAGGED = "untrusted_instruction_flagged"
+    POLICY_DECISION_RECORDED = "policy_decision_recorded"
+    APPROVAL_RECORDED = "approval_recorded"
+    APPROVAL_REFUSED = "approval_refused"
 
 
 class AuditReason(StrEnum):
@@ -249,6 +292,26 @@ class AuditReason(StrEnum):
     PLAN_TARGET_UNRESOLVED = "plan_target_unresolved"
     PLAN_TARGET_TYPE_MISMATCH = "plan_target_type_mismatch"
     ORCHESTRATION_CANCELLED = "orchestration_cancelled"
+    # S08 policy stage.
+    POLICY_TARGET_REJECTED = "policy_target_rejected"
+    POLICY_ERROR = "policy_error"
+    POLICY_DENIED_ACTION = "policy_denied_action"
+    POLICY_RISK_CEILING = "policy_risk_ceiling"
+    POLICY_CHANGED = "policy_changed"
+    DECISION_INTEGRITY_FAILED = "decision_integrity_failed"
+    ADVISORY_ESCALATION = "advisory_escalation"
+    # S08 approvals.
+    APPROVAL_NOT_PENDING = "approval_not_pending"
+    APPROVAL_BINDING_MISMATCH = "approval_binding_mismatch"
+    APPROVAL_DUPLICATE = "approval_duplicate"
+    APPROVAL_EXPIRED = "approval_expired"
+    APPROVAL_INTEGRITY_FAILED = "approval_integrity_failed"
+    APPROVAL_POLICY_CHANGED = "approval_policy_changed"
+    APPROVAL_TARGET_CHANGED = "approval_target_changed"
+    APPROVER_INELIGIBLE = "approver_ineligible"
+    APPROVER_NOT_INDEPENDENT = "approver_not_independent"
+    HUMAN_ONLY_OPERATION = "human_only_operation"
+    APPROVAL_UNAUTHORIZED = "approval_unauthorized"
 
 
 AGENT_FAILURE_REASONS = frozenset(
@@ -339,6 +402,20 @@ class IdempotencyConflict(WorkflowError):
     """A client key was reused with a different request."""
 
     code = "idempotency_key_conflict"
+
+
+class ApprovalRefused(WorkflowError):
+    """An approval attempt was refused; it was audited and recorded nothing.
+
+    ``reason`` is a sanitized audit reason. The refusal may have committed a
+    lifecycle consequence first (``EXPIRED`` or ``ESCALATED``).
+    """
+
+    code = "approval_refused"
+
+    def __init__(self, reason: AuditReason) -> None:
+        super().__init__(reason.value)
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -826,6 +903,529 @@ def agent_step_from_row(row: object) -> AgentStep:
     )
 
 
+# --- S08 policy decision and approval records ---------------------------------
+
+
+class PlanKind(StrEnum):
+    """What an approval binds to: the action plan or a compensation plan."""
+
+    ACTION = "action"
+    COMPENSATION = "compensation"
+
+
+class PolicyOutcome(StrEnum):
+    """Persisted policy stage outcome (FR-04)."""
+
+    DENY = "deny"
+    NO_ACTION = "no_action"
+    APPROVAL_REQUIRED = "approval_required"
+    TARGET_REJECTED = "target_rejected"
+    POLICY_ERROR = "policy_error"
+
+
+class ApprovalDecision(StrEnum):
+    """A human approver's decision (FR-05)."""
+
+    APPROVE = "approve"
+    REJECT = "reject"
+
+
+DECISION_RECORD_TYPE = "track2.policy-decision.v1"
+APPROVAL_RECORD_TYPE = "track2.approval.v1"
+APPROVER_ROLE = "approver"
+MAX_REQUIRED_APPROVALS = 3
+MAX_BINDING_STEPS = 5
+_POLICY_VERSION = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
+_STEP_ID = re.compile(r"s[1-5]")
+_ACTION = re.compile(r"[a-z][a-z0-9_]{0,47}")
+_RISK_CLASSES = ("none", "low", "medium", "high")
+_TARGET_REASONS = frozenset(
+    {
+        "cross_tenant",
+        "resource_not_found",
+        "ownership_ambiguous",
+        "ownership_conflict",
+        "out_of_scope",
+        "stale_resource",
+        "version_mismatch",
+        "authority_source_unavailable",
+        "policy_unavailable",
+        "malformed_context",
+        "target_action_mismatch",
+        "plan_target_mismatch",
+    }
+)
+_ERROR_REASONS = frozenset(
+    {
+        "rules_unavailable",
+        "rules_invalid",
+        "catalog_version_unknown",
+        "plan_record_invalid",
+        "engine_error",
+    }
+)
+DECISION_REASONS: Mapping[PolicyOutcome, frozenset[str | None]] = MappingProxyType(
+    {
+        PolicyOutcome.DENY: frozenset(
+            {
+                AuditReason.POLICY_DENIED_ACTION.value,
+                AuditReason.POLICY_RISK_CEILING.value,
+            }
+        ),
+        PolicyOutcome.NO_ACTION: frozenset({None}),
+        PolicyOutcome.APPROVAL_REQUIRED: frozenset({None}),
+        PolicyOutcome.TARGET_REJECTED: frozenset(_TARGET_REASONS),
+        PolicyOutcome.POLICY_ERROR: frozenset(_ERROR_REASONS),
+    }
+)
+"""Sanitized reason codes a decision record may carry, per outcome."""
+
+DECIDED_OUTCOMES = frozenset(
+    {PolicyOutcome.DENY, PolicyOutcome.NO_ACTION, PolicyOutcome.APPROVAL_REQUIRED}
+)
+"""Outcomes reached by the deterministic engine (the rest escalate)."""
+
+
+def record_canonical(record_type: str, fields: Mapping[str, object]) -> bytes:
+    """Canonical, unambiguous encoding of a signed record (S08).
+
+    JSON with sorted keys, no whitespace, ASCII-only escaping, no NaN, and a
+    record-type domain separator, so no two distinct records encode equally
+    and a decision encoding can never verify as an approval.
+    """
+    return json.dumps(
+        {"record_type": record_type, "fields": dict(fields)},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    ).encode("ascii")
+
+
+def decision_id_for(
+    tenant_id: str, workflow_id: str, plan_kind: PlanKind, plan_hash: str
+) -> str:
+    """Deterministic decision identity: one decision per plan and kind."""
+    digest = hashlib.sha256(
+        f"decision\x1f{tenant_id}\x1f{workflow_id}\x1f{plan_kind.value}\x1f{plan_hash}".encode()
+    ).hexdigest()
+    return "pd-" + digest[:24]
+
+
+def approval_id_for(decision_id: str, approver_id: str) -> str:
+    """Deterministic approval identity: one decision per approver per plan."""
+    digest = hashlib.sha256(
+        f"approval\x1f{decision_id}\x1f{approver_id}".encode()
+    ).hexdigest()
+    return "ap-" + digest[:24]
+
+
+@dataclass(frozen=True)
+class BindingStep:
+    """One plan step an approval binds to (action, target, target version)."""
+
+    step_id: str
+    action: str
+    target: str
+    target_version: int
+
+    def as_record(self) -> dict[str, object]:
+        """Canonical form."""
+        return {
+            "step_id": self.step_id,
+            "action": self.action,
+            "target": self.target,
+            "target_version": self.target_version,
+        }
+
+
+@dataclass(frozen=True)
+class DecisionStep:
+    """One evaluated plan step: binding plus the catalog risk class."""
+
+    step_id: str
+    action: str
+    target: str
+    target_version: int
+    risk_class: str
+
+    def binding(self) -> BindingStep:
+        """The approval binding of this step."""
+        return BindingStep(self.step_id, self.action, self.target, self.target_version)
+
+    def as_record(self) -> dict[str, object]:
+        """Canonical form."""
+        return {**self.binding().as_record(), "risk_class": self.risk_class}
+
+
+@dataclass(frozen=True)
+class PolicyDecisionRecord:
+    """A validated, append-only policy decision record (S08, FR-04)."""
+
+    decision_id: str
+    tenant_id: str
+    workflow_id: str
+    plan_kind: PlanKind
+    plan_hash: str
+    plan_version: int
+    outcome: PolicyOutcome
+    reason: str | None
+    scope_policy_version: str | None
+    decision_policy_version: str | None
+    catalog_version: str
+    plan_risk: str
+    required_approvals: int
+    approver_role: str | None
+    steps: tuple[DecisionStep, ...]
+    decided_at: str
+    expires_at: str | None
+    decision_digest: str
+    decision_mac: str
+    mode: Mode
+
+    def signed_fields(self) -> dict[str, object]:
+        """Every field bound by the digest and MAC (all but those two)."""
+        return {
+            "decision_id": self.decision_id,
+            "tenant_id": self.tenant_id,
+            "workflow_id": self.workflow_id,
+            "plan_kind": self.plan_kind.value,
+            "plan_hash": self.plan_hash,
+            "plan_version": self.plan_version,
+            "outcome": self.outcome.value,
+            "reason": self.reason,
+            "scope_policy_version": self.scope_policy_version,
+            "decision_policy_version": self.decision_policy_version,
+            "catalog_version": self.catalog_version,
+            "plan_risk": self.plan_risk,
+            "required_approvals": self.required_approvals,
+            "approver_role": self.approver_role,
+            "steps": [step.as_record() for step in self.steps],
+            "decided_at": self.decided_at,
+            "expires_at": self.expires_at,
+            "mode": self.mode.value,
+        }
+
+    def binding(self) -> tuple[BindingStep, ...]:
+        """The exact steps an approval for this decision must name."""
+        return tuple(step.binding() for step in self.steps)
+
+    def as_view(self) -> dict[str, object]:
+        """Sanitized evidence view (the MAC is never shown)."""
+        return {**self.signed_fields(), "decision_digest": self.decision_digest}
+
+    def to_row(self) -> PolicyDecisionRow:
+        """Persisted form."""
+        return PolicyDecisionRow(
+            decision_id=self.decision_id,
+            tenant_id=self.tenant_id,
+            workflow_id=self.workflow_id,
+            plan_kind=self.plan_kind.value,
+            plan_hash=self.plan_hash,
+            plan_version=self.plan_version,
+            outcome=self.outcome.value,
+            reason=self.reason,
+            scope_policy_version=self.scope_policy_version,
+            decision_policy_version=self.decision_policy_version,
+            catalog_version=self.catalog_version,
+            plan_risk=self.plan_risk,
+            required_approvals=self.required_approvals,
+            approver_role=self.approver_role,
+            steps_json=canonical_json([s.as_record() for s in self.steps]),
+            decided_at=self.decided_at,
+            expires_at=self.expires_at,
+            decision_digest=self.decision_digest,
+            decision_mac=self.decision_mac,
+            mode=self.mode.value,
+        )
+
+
+def decision_digest_of(fields: Mapping[str, object]) -> str:
+    """SHA-256 of the canonical decision record (keyless structural check)."""
+    return hashlib.sha256(record_canonical(DECISION_RECORD_TYPE, fields)).hexdigest()
+
+
+@dataclass(frozen=True)
+class ApprovalRecord:
+    """A validated, append-only human approval record (S08, FR-05).
+
+    It is evidence of a decision a verified human made; it is never authority
+    on its own. Authority is re-established by current application checks.
+    """
+
+    approval_seq: int
+    approval_id: str
+    tenant_id: str
+    workflow_id: str
+    decision_id: str
+    plan_kind: PlanKind
+    plan_hash: str
+    plan_version: int
+    steps: tuple[BindingStep, ...]
+    approver_id: str
+    decision: ApprovalDecision
+    expires_at: str
+    scope_policy_version: str
+    decision_policy_version: str
+    recorded_at: str
+    approval_mac: str
+    mode: Mode
+
+    def signed_fields(self) -> dict[str, object]:
+        """Every field bound by the MAC (all but the store sequence and MAC)."""
+        return {
+            "approval_id": self.approval_id,
+            "tenant_id": self.tenant_id,
+            "workflow_id": self.workflow_id,
+            "decision_id": self.decision_id,
+            "plan_kind": self.plan_kind.value,
+            "plan_hash": self.plan_hash,
+            "plan_version": self.plan_version,
+            "steps": [step.as_record() for step in self.steps],
+            "approver_id": self.approver_id,
+            "decision": self.decision.value,
+            "expires_at": self.expires_at,
+            "scope_policy_version": self.scope_policy_version,
+            "decision_policy_version": self.decision_policy_version,
+            "recorded_at": self.recorded_at,
+            "mode": self.mode.value,
+        }
+
+    def as_view(self) -> dict[str, object]:
+        """Sanitized evidence view (the MAC is never shown)."""
+        return {"approval_seq": self.approval_seq, **self.signed_fields()}
+
+    def to_row(self) -> ApprovalRow:
+        """Persisted form."""
+        return ApprovalRow(
+            approval_seq=self.approval_seq,
+            approval_id=self.approval_id,
+            tenant_id=self.tenant_id,
+            workflow_id=self.workflow_id,
+            decision_id=self.decision_id,
+            plan_kind=self.plan_kind.value,
+            plan_hash=self.plan_hash,
+            plan_version=self.plan_version,
+            steps_json=canonical_json([s.as_record() for s in self.steps]),
+            approver_id=self.approver_id,
+            decision=self.decision.value,
+            expires_at=self.expires_at,
+            scope_policy_version=self.scope_policy_version,
+            decision_policy_version=self.decision_policy_version,
+            recorded_at=self.recorded_at,
+            approval_mac=self.approval_mac,
+            mode=self.mode.value,
+        )
+
+
+def _hash(value: object, what: str) -> str:
+    if not isinstance(value, str) or _HASH.fullmatch(value) is None:
+        raise StoreCorrupted(f"Invalid {what}")
+    return value
+
+
+def _policy_version(value: object) -> str:
+    if not isinstance(value, str) or _POLICY_VERSION.fullmatch(value) is None:
+        raise StoreCorrupted("Invalid policy version")
+    return value
+
+
+def _optional_policy_version(value: object) -> str | None:
+    return None if value is None else _policy_version(value)
+
+
+def _steps_json(raw: object, *, with_risk: bool) -> list[dict[str, object]]:
+    if not isinstance(raw, str):
+        raise StoreCorrupted("Invalid steps")
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        raise StoreCorrupted("Invalid steps") from None
+    keys = {"step_id", "action", "target", "target_version"}
+    if with_risk:
+        keys = keys | {"risk_class"}
+    if (
+        not isinstance(parsed, list)
+        or not 1 <= len(parsed) <= MAX_BINDING_STEPS
+        or canonical_json(parsed) != raw
+    ):
+        raise StoreCorrupted("Invalid steps")
+    seen: set[str] = set()
+    for item in parsed:
+        if (
+            not isinstance(item, dict)
+            or set(item) != keys
+            or not isinstance(item["step_id"], str)
+            or _STEP_ID.fullmatch(item["step_id"]) is None
+            or item["step_id"] in seen
+            or not isinstance(item["action"], str)
+            or _ACTION.fullmatch(item["action"]) is None
+            or not is_identifier(item["target"])
+            or type(item["target_version"]) is not int
+            or not 0 <= item["target_version"] < 2**31
+            or (with_risk and item["risk_class"] not in _RISK_CLASSES)
+        ):
+            raise StoreCorrupted("Invalid steps")
+        seen.add(item["step_id"])
+    return parsed
+
+
+def policy_decision_from_row(row: object) -> PolicyDecisionRecord:
+    """Validate a persisted decision row, including its digest (fail closed).
+
+    The MAC is checked for shape here; its key-based verification belongs to
+    the S08 policy and approval modules.
+    """
+    if not isinstance(row, PolicyDecisionRow):
+        raise StoreCorrupted("Invalid policy decision row")
+    plan_kind = _enum(PlanKind, row.plan_kind)
+    outcome = _enum(PolicyOutcome, row.outcome)
+    mode = _enum(Mode, row.mode)
+    required = row.required_approvals
+    if (
+        row.reason not in DECISION_REASONS[outcome]
+        or not isinstance(row.catalog_version, str)
+        or _CATALOG_VERSION.fullmatch(row.catalog_version) is None
+        or row.plan_risk not in _RISK_CLASSES
+        or type(required) is not int
+        or not 0 <= required <= MAX_REQUIRED_APPROVALS
+        or (outcome is PolicyOutcome.APPROVAL_REQUIRED) != (required >= 1)
+        or (outcome is PolicyOutcome.APPROVAL_REQUIRED) != (row.expires_at is not None)
+        or (outcome is PolicyOutcome.APPROVAL_REQUIRED)
+        != (row.approver_role == APPROVER_ROLE)
+        or (row.approver_role is not None and row.approver_role != APPROVER_ROLE)
+    ):
+        raise StoreCorrupted("Invalid policy decision row")
+    if outcome in DECIDED_OUTCOMES:
+        # A real decision always names the exact policy versions it used.
+        _policy_version(row.scope_policy_version)
+        _policy_version(row.decision_policy_version)
+    steps = _steps_json(row.steps_json, with_risk=True)
+    record = PolicyDecisionRecord(
+        decision_id=_identifier(row.decision_id),
+        tenant_id=_identifier(row.tenant_id),
+        workflow_id=_identifier(row.workflow_id),
+        plan_kind=plan_kind,
+        plan_hash=_hash(row.plan_hash, "plan hash"),
+        plan_version=_version(row.plan_version),
+        outcome=outcome,
+        reason=row.reason,
+        scope_policy_version=_optional_policy_version(row.scope_policy_version),
+        decision_policy_version=_optional_policy_version(row.decision_policy_version),
+        catalog_version=row.catalog_version,
+        plan_risk=row.plan_risk,
+        required_approvals=required,
+        approver_role=row.approver_role,
+        steps=tuple(
+            DecisionStep(
+                str(s["step_id"]),
+                str(s["action"]),
+                str(s["target"]),
+                int(str(s["target_version"])),
+                str(s["risk_class"]),
+            )
+            for s in steps
+        ),
+        decided_at=_timestamp(row.decided_at),
+        expires_at=None if row.expires_at is None else _timestamp(row.expires_at),
+        decision_digest=_hash(row.decision_digest, "decision digest"),
+        decision_mac=_hash(row.decision_mac, "decision MAC"),
+        mode=mode,
+    )
+    if record.decision_id != decision_id_for(
+        record.tenant_id, record.workflow_id, plan_kind, record.plan_hash
+    ):
+        raise StoreCorrupted("Decision identity does not match its binding")
+    if record.decision_digest != decision_digest_of(record.signed_fields()):
+        raise StoreCorrupted("Decision digest mismatch")
+    if record.expires_at is not None and datetime.fromisoformat(
+        record.expires_at
+    ) <= datetime.fromisoformat(record.decided_at):
+        raise StoreCorrupted("Decision expiry precedes the decision")
+    return record
+
+
+def approval_from_row(row: object) -> ApprovalRecord:
+    """Validate a persisted approval row (shape and identity; fail closed)."""
+    if not isinstance(row, ApprovalRow):
+        raise StoreCorrupted("Invalid approval row")
+    sequence = row.approval_seq
+    if type(sequence) is not int or sequence < 1:
+        raise StoreCorrupted("Invalid approval sequence")
+    steps = _steps_json(row.steps_json, with_risk=False)
+    record = ApprovalRecord(
+        approval_seq=sequence,
+        approval_id=_identifier(row.approval_id),
+        tenant_id=_identifier(row.tenant_id),
+        workflow_id=_identifier(row.workflow_id),
+        decision_id=_identifier(row.decision_id),
+        plan_kind=_enum(PlanKind, row.plan_kind),
+        plan_hash=_hash(row.plan_hash, "plan hash"),
+        plan_version=_version(row.plan_version),
+        steps=tuple(
+            BindingStep(
+                str(s["step_id"]),
+                str(s["action"]),
+                str(s["target"]),
+                int(str(s["target_version"])),
+            )
+            for s in steps
+        ),
+        approver_id=_identifier(row.approver_id),
+        decision=_enum(ApprovalDecision, row.decision),
+        expires_at=_timestamp(row.expires_at),
+        scope_policy_version=_policy_version(row.scope_policy_version),
+        decision_policy_version=_policy_version(row.decision_policy_version),
+        recorded_at=_timestamp(row.recorded_at),
+        approval_mac=_hash(row.approval_mac, "approval MAC"),
+        mode=_enum(Mode, row.mode),
+    )
+    if record.approval_id != approval_id_for(record.decision_id, record.approver_id):
+        raise StoreCorrupted("Approval identity does not match its binding")
+    return record
+
+
+@dataclass(frozen=True)
+class ApprovalContext:
+    """What an approval evaluation sees inside the approval transaction."""
+
+    snapshot: WorkflowSnapshot
+    decision: PolicyDecisionRecord | None
+    approvals: tuple[ApprovalRecord, ...]
+    now: str
+
+
+@dataclass(frozen=True)
+class ApprovalVerdict:
+    """The approval domain's verdict, applied atomically by the service.
+
+    Exactly one of ``record`` (a verified human decision to append) or
+    ``refusal`` (an audited refusal) is set. ``event`` is the approval-state
+    consequence, if any.
+    """
+
+    record: ApprovalRecord | None
+    refusal: AuditReason | None
+    event: WorkflowEvent | None
+    reason: AuditReason | None
+    outcome: str
+    approvals_recorded: int
+    approvals_required: int
+
+
+_APPROVAL_OUTCOMES = frozenset({"recorded", "granted", "rejected"})
+_APPROVAL_PAYLOAD_KEYS = frozenset({"workflow", "approval"})
+_APPROVAL_VIEW_KEYS = frozenset(
+    {
+        "approval_id",
+        "decision",
+        "outcome",
+        "approvals_recorded",
+        "approvals_required",
+    }
+)
+
+
 _PARTICIPATION_WINDOW = timedelta(seconds=60)
 
 
@@ -1180,8 +1780,36 @@ class WorkflowService:
         plan_hash: str | None = None,
         reason: AuditReason | None = None,
     ) -> WorkflowSnapshot:
-        """Persist a legal transition and its audit event in one transaction."""
-        if not self._actor_permitted(actor, event):
+        """Persist a legal transition and its audit event in one transaction.
+
+        The S08 policy and approval actors are refused here; they act only
+        through their dedicated methods.
+        """
+        return self._transition(
+            tx,
+            current,
+            actor,
+            event,
+            now=now,
+            plan_hash=plan_hash,
+            reason=reason,
+            dedicated=False,
+        )
+
+    def _transition(
+        self,
+        tx: WorkflowTransaction,
+        current: WorkflowSnapshot,
+        actor: Actor,
+        event: WorkflowEvent,
+        *,
+        now: str,
+        plan_hash: str | None = None,
+        reason: AuditReason | None = None,
+        dedicated: bool = True,
+    ) -> WorkflowSnapshot:
+        """Internal transition; ``dedicated`` only from the S08 methods here."""
+        if not self._actor_permitted(actor, event, dedicated=dedicated):
             raise EventNotPermitted()
         target = next_state(current.state, event)
         if target is None:
@@ -1357,6 +1985,612 @@ class WorkflowService:
             raise StoreCorrupted("Foreign row in agent step listing")
         return steps
 
+    # --- S08 policy stage (H2: POLICY_ACTOR only) ------------------------------
+
+    def policy_decisions(
+        self, tenant_id: str, workflow_id: str
+    ) -> tuple[PolicyDecisionRecord, ...]:
+        """Return the tenant's validated decision records for one workflow."""
+        return self._decisions(
+            tenant_id, workflow_id, self.store.policy_decisions(tenant_id, workflow_id)
+        )
+
+    def approvals(self, tenant_id: str, workflow_id: str) -> tuple[ApprovalRecord, ...]:
+        """Return the tenant's validated approval records for one workflow."""
+        return self._approval_records(
+            tenant_id, workflow_id, self.store.approvals(tenant_id, workflow_id)
+        )
+
+    def current_decision(
+        self, tenant_id: str, workflow_id: str
+    ) -> tuple[WorkflowSnapshot, PolicyDecisionRecord | None]:
+        """Return the workflow and its action-plan decision for its plan hash."""
+        with self.store.transaction() as tx:
+            row = tx.workflow(tenant_id, workflow_id)
+            if row is None:
+                raise WorkflowNotFound()
+            snapshot = snapshot_from_row(row)
+            decision = self._decision_for(
+                snapshot,
+                self._decisions(
+                    tenant_id,
+                    workflow_id,
+                    tx.policy_decisions_for(tenant_id, workflow_id),
+                ),
+            )
+        return snapshot, decision
+
+    def record_policy_decision(
+        self,
+        tenant_id: str,
+        workflow_id: str,
+        expected_version: int,
+        decision: PolicyDecisionRecord,
+    ) -> WorkflowSnapshot:
+        """Persist the decision and its consequence atomically (FR-04).
+
+        A decided outcome moves PLANNED to POLICY_EVALUATED. A rejected target
+        or a policy error escalates from PLANNED (fail closed). The decision
+        record, its audit, and the version-checked transition commit together
+        or not at all.
+
+        Raises:
+            WorkflowNotFound, VersionConflict, InvalidTransition,
+            EventNotPermitted: Nothing is written.
+            WorkflowError: If the record does not bind this workflow's plan.
+        """
+        row = decision.to_row()
+        try:
+            checked = policy_decision_from_row(row)
+        except StoreCorrupted:
+            raise WorkflowError("invalid_policy_decision") from None
+        if (
+            checked != decision
+            or decision.tenant_id != tenant_id
+            or decision.workflow_id != workflow_id
+            or decision.plan_kind is not PlanKind.ACTION
+            or decision.mode is not self._mode
+        ):
+            raise WorkflowError("invalid_policy_decision")
+        if decision.outcome is PolicyOutcome.TARGET_REJECTED:
+            event, reason = WorkflowEvent.ESCALATE, AuditReason.POLICY_TARGET_REJECTED
+        elif decision.outcome is PolicyOutcome.POLICY_ERROR:
+            event, reason = WorkflowEvent.ESCALATE, AuditReason.POLICY_ERROR
+        else:
+            event, reason = WorkflowEvent.POLICY_EVALUATED, None
+        now = self._now()
+        with self.store.transaction() as tx:
+            current = self._locked(tx, tenant_id, workflow_id)
+            refusal = self._refusal(
+                current, POLICY_ACTOR, event, expected_version, dedicated=True
+            )
+            if refusal is not None:
+                raise _REFUSALS[refusal]()
+            if (
+                current.state is not WorkflowState.PLANNED
+                or current.plan_hash != decision.plan_hash
+                or current.version != decision.plan_version
+            ):
+                raise InvalidTransition()
+            tx.insert_policy_decision(row)
+            self._audit(
+                tx,
+                tenant_id,
+                workflow_id,
+                AuditEventType.POLICY_DECISION_RECORDED,
+                POLICY_ACTOR,
+                version=current.version,
+                reason=_known_reason(decision.reason) or reason,
+                now=now,
+            )
+            return self._transition(
+                tx, current, POLICY_ACTOR, event, now=now, reason=reason
+            )
+
+    def complete_policy_stage(
+        self,
+        tenant_id: str,
+        workflow_id: str,
+        expected_version: int,
+        *,
+        advisory: AgentStepDraft | None,
+        escalate_reason: AuditReason | None,
+    ) -> WorkflowSnapshot:
+        """Apply the persisted decision's outcome from POLICY_EVALUATED.
+
+        The outcome comes only from the persisted decision. The advisory
+        Risk/Policy step (recorded here, atomically) can only add scrutiny:
+        ``escalate_reason`` turns a no-action or approval-required outcome
+        into ``ESCALATE``; nothing can lower, waive, or skip approval.
+
+        Raises:
+            WorkflowNotFound, VersionConflict, InvalidTransition,
+            EventNotPermitted: Nothing is written.
+            WorkflowError: If the advisory or reason is inconsistent.
+            StoreCorrupted: If the persisted decision is missing or invalid.
+        """
+        if escalate_reason is not None and escalate_reason not in (
+            AGENT_FAILURE_REASONS | {AuditReason.ADVISORY_ESCALATION}
+        ):
+            raise WorkflowError("invalid_policy_completion")
+        advisory_row: AgentStepRow | None = None
+        if advisory is not None:
+            accepted = advisory.outcome is AgentStepOutcome.ACCEPTED
+            if (
+                advisory.agent_role != "risk_policy"
+                or advisory.plan_hash is not None
+                or (not accepted and escalate_reason != advisory.reason)
+                or (
+                    accepted
+                    and escalate_reason not in (None, AuditReason.ADVISORY_ESCALATION)
+                )
+            ):
+                raise WorkflowError("invalid_policy_completion")
+            advisory_row = self._agent_row(tenant_id, workflow_id, advisory, None)
+        now = self._now()
+        with self.store.transaction() as tx:
+            current = self._locked(tx, tenant_id, workflow_id)
+            if current.state is not WorkflowState.POLICY_EVALUATED:
+                stale = self._refusal(
+                    current,
+                    POLICY_ACTOR,
+                    WorkflowEvent.ESCALATE,
+                    expected_version,
+                    dedicated=True,
+                )
+                raise _REFUSALS[stale or AuditReason.INVALID_TRANSITION]()
+            decision = self._decision_for(
+                current,
+                self._decisions(
+                    tenant_id,
+                    workflow_id,
+                    tx.policy_decisions_for(tenant_id, workflow_id),
+                ),
+            )
+            if decision is None or decision.outcome not in DECIDED_OUTCOMES:
+                raise StoreCorrupted("Policy decision missing for evaluated plan")
+            if decision.outcome is PolicyOutcome.DENY:
+                if advisory is not None or escalate_reason is not None:
+                    raise WorkflowError("invalid_policy_completion")
+                event = WorkflowEvent.POLICY_DENIED
+                reason = _known_reason(decision.reason)
+            else:
+                if advisory is None:
+                    raise WorkflowError("invalid_policy_completion")
+                reason = escalate_reason
+                if escalate_reason is not None:
+                    event = WorkflowEvent.ESCALATE
+                elif decision.outcome is PolicyOutcome.NO_ACTION:
+                    event = WorkflowEvent.NO_ACTION_REQUIRED
+                else:
+                    event = WorkflowEvent.APPROVAL_REQUIRED
+            refusal = self._refusal(
+                current, POLICY_ACTOR, event, expected_version, dedicated=True
+            )
+            if refusal is not None:
+                raise _REFUSALS[refusal]()
+            if advisory is not None and advisory_row is not None:
+                tx.append_agent_step(advisory_row)
+                self._audit(
+                    tx,
+                    tenant_id,
+                    workflow_id,
+                    (
+                        AuditEventType.AGENT_STEP_RECORDED
+                        if advisory.outcome is AgentStepOutcome.ACCEPTED
+                        else AuditEventType.AGENT_STEP_FAILED
+                    ),
+                    POLICY_ACTOR,
+                    version=current.version,
+                    reason=advisory.reason,
+                    now=now,
+                )
+                if advisory.injection_flags > 0:
+                    self._audit(
+                        tx,
+                        tenant_id,
+                        workflow_id,
+                        AuditEventType.UNTRUSTED_INSTRUCTION_FLAGGED,
+                        POLICY_ACTOR,
+                        version=current.version,
+                        now=now,
+                    )
+            return self._transition(
+                tx, current, POLICY_ACTOR, event, now=now, reason=reason
+            )
+
+    def escalate_policy(
+        self,
+        tenant_id: str,
+        workflow_id: str,
+        expected_version: int,
+        reason: AuditReason,
+    ) -> WorkflowSnapshot:
+        """Fail closed from PLANNED or POLICY_EVALUATED (policy error or drift).
+
+        Raises:
+            WorkflowNotFound, VersionConflict, InvalidTransition,
+            EventNotPermitted: Nothing is written.
+        """
+        if reason not in (
+            AuditReason.POLICY_ERROR,
+            AuditReason.POLICY_CHANGED,
+            AuditReason.DECISION_INTEGRITY_FAILED,
+        ):
+            raise WorkflowError("invalid_policy_escalation")
+        now = self._now()
+        with self.store.transaction() as tx:
+            current = self._locked(tx, tenant_id, workflow_id)
+            refusal = self._refusal(
+                current,
+                POLICY_ACTOR,
+                WorkflowEvent.ESCALATE,
+                expected_version,
+                dedicated=True,
+            )
+            if refusal is not None:
+                raise _REFUSALS[refusal]()
+            if current.state not in (
+                WorkflowState.PLANNED,
+                WorkflowState.POLICY_EVALUATED,
+            ):
+                raise InvalidTransition()
+            return self._transition(
+                tx,
+                current,
+                POLICY_ACTOR,
+                WorkflowEvent.ESCALATE,
+                now=now,
+                reason=reason,
+            )
+
+    # --- S08 approvals (H2: APPROVAL_ACTOR, human decisions only) -------------
+
+    def apply_approval(
+        self,
+        approver: Actor,
+        tenant_id: str,
+        workflow_id: str,
+        idempotency: IdempotencyRequest,
+        evaluate: Callable[[ApprovalContext], ApprovalVerdict],
+    ) -> MutationResult:
+        """Evaluate and apply one authenticated human's approval atomically.
+
+        Inside one exclusive transaction: client-key replay, the workflow,
+        its decision, and its approvals are read; ``evaluate`` (the S08
+        approval domain) returns a verdict; the approval record, its audit,
+        the approval-state transition, and the idempotent outcome commit
+        together. A refused attempt commits only its audit event (and any
+        lifecycle consequence, ``EXPIRED`` or ``ESCALATED``), then raises.
+
+        Args:
+            approver: The authenticated human approver (already authorized).
+            tenant_id: The approver's tenant (from the verified principal).
+            workflow_id: Workflow identifier.
+            idempotency: Client key and request hash.
+            evaluate: The approval domain's evaluation.
+
+        Raises:
+            ApprovalRefused: The attempt was refused and audited.
+            WorkflowNotFound, IdempotencyConflict, EventNotPermitted.
+            WorkflowError: If the verdict is inconsistent (nothing written).
+        """
+        if (
+            not isinstance(approver, Actor)
+            or approver.kind is not ActorKind.HUMAN
+            or not is_identifier(approver.actor_id)
+        ):
+            raise EventNotPermitted()
+        operation = "approval.decide"
+        now = self._now()
+        refused: AuditReason | None = None
+        result: MutationResult | None = None
+        with self.store.transaction() as tx:
+            replay = self._replay(
+                tx, tenant_id, approver, operation, idempotency, workflow_id
+            )
+            if replay is not None:
+                return replay
+            current = self._locked(tx, tenant_id, workflow_id)
+            decisions = self._decisions(
+                tenant_id, workflow_id, tx.policy_decisions_for(tenant_id, workflow_id)
+            )
+            approvals = self._approval_records(
+                tenant_id, workflow_id, tx.approvals_for(tenant_id, workflow_id)
+            )
+            decision = self._decision_for(current, decisions)
+            verdict = evaluate(ApprovalContext(current, decision, approvals, now))
+            self._check_verdict(verdict, approver, current, decision, approvals)
+            if verdict.record is not None:
+                record = verdict.record
+                tx.append_approval(record.to_row())
+                self._audit(
+                    tx,
+                    tenant_id,
+                    workflow_id,
+                    AuditEventType.APPROVAL_RECORDED,
+                    approver,
+                    version=current.version,
+                    now=now,
+                )
+            else:
+                refused = verdict.refusal
+                self._audit(
+                    tx,
+                    tenant_id,
+                    workflow_id,
+                    AuditEventType.APPROVAL_REFUSED,
+                    approver,
+                    version=current.version,
+                    reason=refused,
+                    now=now,
+                )
+            updated = current
+            if verdict.event is not None:
+                updated = self._transition(
+                    tx,
+                    current,
+                    APPROVAL_ACTOR,
+                    verdict.event,
+                    now=now,
+                    reason=verdict.reason,
+                )
+            if refused is None:
+                assert verdict.record is not None
+                result = MutationResult(
+                    200,
+                    {
+                        "workflow": updated.as_view(),
+                        "approval": {
+                            "approval_id": verdict.record.approval_id,
+                            "decision": verdict.record.decision.value,
+                            "outcome": verdict.outcome,
+                            "approvals_recorded": verdict.approvals_recorded,
+                            "approvals_required": verdict.approvals_required,
+                        },
+                    },
+                )
+                self._store_outcome(
+                    tx, tenant_id, approver, operation, idempotency, result
+                )
+        if refused is not None:
+            raise ApprovalRefused(refused)
+        assert result is not None
+        return result
+
+    def record_approval_refusal(
+        self, actor: Actor, tenant_id: str, workflow_id: str, reason: AuditReason
+    ) -> None:
+        """Durably audit an approval attempt the authorizer refused (FR-05).
+
+        Only for a workflow owned by the caller's tenant; the workflow keeps
+        waiting. Nothing else is written.
+        """
+        self._require_principal_actor(actor)
+        if reason not in _AUTHORIZATION_REFUSALS:
+            raise WorkflowError("invalid_refusal_reason")
+        now = self._now()
+        with self.store.transaction() as tx:
+            current = self._locked(tx, tenant_id, workflow_id)
+            self._audit(
+                tx,
+                tenant_id,
+                workflow_id,
+                AuditEventType.APPROVAL_REFUSED,
+                actor,
+                version=current.version,
+                reason=reason,
+                now=now,
+            )
+
+    def expire_approval(
+        self, tenant_id: str, workflow_id: str, decision_id: str
+    ) -> WorkflowSnapshot | None:
+        """Expire an approval request or an approval past its expiry (terminal).
+
+        Returns:
+            The expired workflow, or ``None`` if nothing was due (no write).
+        """
+        now = self._now()
+        with self.store.transaction() as tx:
+            current = self._locked(tx, tenant_id, workflow_id)
+            if current.state not in (
+                WorkflowState.AWAITING_APPROVAL,
+                WorkflowState.APPROVED,
+            ):
+                return None
+            decision = self._decision_for(
+                current,
+                self._decisions(
+                    tenant_id,
+                    workflow_id,
+                    tx.policy_decisions_for(tenant_id, workflow_id),
+                ),
+            )
+            if (
+                decision is None
+                or decision.decision_id != decision_id
+                or decision.expires_at is None
+                or datetime.fromisoformat(now)
+                < datetime.fromisoformat(decision.expires_at)
+            ):
+                return None
+            return self._transition(
+                tx,
+                current,
+                APPROVAL_ACTOR,
+                WorkflowEvent.APPROVAL_EXPIRED,
+                now=now,
+                reason=AuditReason.APPROVAL_EXPIRED,
+            )
+
+    def invalidate_approval(
+        self, tenant_id: str, workflow_id: str, reason: AuditReason
+    ) -> WorkflowSnapshot | None:
+        """Escalate a pending or approved workflow whose records fail checks."""
+        if reason not in _INVALIDATION_REASONS:
+            raise WorkflowError("invalid_invalidation_reason")
+        now = self._now()
+        with self.store.transaction() as tx:
+            current = self._locked(tx, tenant_id, workflow_id)
+            if current.state not in (
+                WorkflowState.AWAITING_APPROVAL,
+                WorkflowState.APPROVED,
+            ):
+                return None
+            return self._transition(
+                tx,
+                current,
+                APPROVAL_ACTOR,
+                WorkflowEvent.APPROVAL_INVALID,
+                now=now,
+                reason=reason,
+            )
+
+    def _check_verdict(
+        self,
+        verdict: ApprovalVerdict,
+        approver: Actor,
+        current: WorkflowSnapshot,
+        decision: PolicyDecisionRecord | None,
+        approvals: tuple[ApprovalRecord, ...],
+    ) -> None:
+        """Defense in depth: a verdict can only take the declared shapes."""
+        record, refusal, event = verdict.record, verdict.refusal, verdict.event
+        valid = (
+            isinstance(verdict, ApprovalVerdict)
+            and (record is None) != (refusal is None)
+            and (refusal is None or refusal in _APPROVAL_REFUSALS)
+            and verdict.outcome in _APPROVAL_OUTCOMES | {"refused"}
+        )
+        if valid and record is not None:
+            valid = (
+                decision is not None
+                and current.state is WorkflowState.AWAITING_APPROVAL
+                and decision.outcome is PolicyOutcome.APPROVAL_REQUIRED
+                and record.approver_id == approver.actor_id
+                and record.tenant_id == current.tenant_id
+                and record.workflow_id == current.workflow_id
+                and record.decision_id == decision.decision_id
+                and record.plan_kind is decision.plan_kind
+                and record.plan_hash == decision.plan_hash == current.plan_hash
+                and record.plan_version == decision.plan_version
+                and record.steps == decision.binding()
+                and record.expires_at == decision.expires_at
+                and record.mode is self._mode
+                and all(a.approver_id != approver.actor_id for a in approvals)
+                and approval_from_row(record.to_row()) == record
+                and event
+                in (
+                    None,
+                    WorkflowEvent.APPROVAL_GRANTED,
+                    WorkflowEvent.APPROVAL_REJECTED,
+                )
+                and (event is WorkflowEvent.APPROVAL_GRANTED)
+                == (
+                    record.decision is ApprovalDecision.APPROVE
+                    and verdict.outcome == "granted"
+                )
+                and (event is WorkflowEvent.APPROVAL_REJECTED)
+                == (record.decision is ApprovalDecision.REJECT)
+                and (
+                    event is not WorkflowEvent.APPROVAL_GRANTED
+                    or verdict.approvals_recorded >= max(1, decision.required_approvals)
+                )
+            )
+        elif valid:
+            valid = event in (
+                None,
+                WorkflowEvent.APPROVAL_EXPIRED,
+                WorkflowEvent.APPROVAL_INVALID,
+            )
+        if not valid:
+            raise WorkflowError("invalid_approval_verdict")
+
+    def _decisions(
+        self, tenant_id: str, workflow_id: str, rows: Sequence[PolicyDecisionRow]
+    ) -> tuple[PolicyDecisionRecord, ...]:
+        records = tuple(policy_decision_from_row(row) for row in rows)
+        if any(
+            r.tenant_id != tenant_id or r.workflow_id != workflow_id for r in records
+        ):
+            raise StoreCorrupted("Foreign row in policy decision listing")
+        return records
+
+    def _approval_records(
+        self, tenant_id: str, workflow_id: str, rows: Sequence[ApprovalRow]
+    ) -> tuple[ApprovalRecord, ...]:
+        records = tuple(approval_from_row(row) for row in rows)
+        if any(
+            r.tenant_id != tenant_id or r.workflow_id != workflow_id for r in records
+        ):
+            raise StoreCorrupted("Foreign row in approval listing")
+        return records
+
+    @staticmethod
+    def _decision_for(
+        snapshot: WorkflowSnapshot, decisions: tuple[PolicyDecisionRecord, ...]
+    ) -> PolicyDecisionRecord | None:
+        """The one action-plan decision for the workflow's current plan."""
+        matching = [
+            d
+            for d in decisions
+            if d.plan_kind is PlanKind.ACTION and d.plan_hash == snapshot.plan_hash
+        ]
+        if len([d for d in decisions if d.plan_kind is PlanKind.ACTION]) > 1:
+            raise StoreCorrupted("More than one action-plan decision")
+        return matching[0] if matching else None
+
+    def _locked(
+        self, tx: WorkflowTransaction, tenant_id: str, workflow_id: str
+    ) -> WorkflowSnapshot:
+        row = tx.workflow(tenant_id, workflow_id)
+        if row is None:
+            raise WorkflowNotFound()
+        current = snapshot_from_row(row)
+        if (current.tenant_id, current.workflow_id) != (tenant_id, workflow_id):
+            raise StoreCorrupted("Workflow row does not match its key")
+        return current
+
+    def _agent_row(
+        self,
+        tenant_id: str,
+        workflow_id: str,
+        draft: AgentStepDraft,
+        plan_hash: str | None,
+    ) -> AgentStepRow:
+        output_json = None if draft.output is None else canonical_json(draft.output)
+        row = AgentStepRow(
+            step_seq=1,  # Placeholder; the store assigns the durable sequence.
+            tenant_id=tenant_id,
+            workflow_id=workflow_id,
+            agent_role=draft.agent_role,
+            attempt=draft.attempt,
+            outcome=draft.outcome.value,
+            reason=draft.reason.value if draft.reason else None,
+            output_json=output_json,
+            output_sha256=(
+                None
+                if output_json is None
+                else hashlib.sha256(output_json.encode("utf-8")).hexdigest()
+            ),
+            plan_hash=plan_hash,
+            catalog_version=draft.catalog_version,
+            input_tokens=draft.input_tokens,
+            output_tokens=draft.output_tokens,
+            tool_calls=draft.tool_calls,
+            latency_ms=draft.latency_ms,
+            injection_flags=draft.injection_flags,
+            model_label=draft.model_label,
+            mode=self._mode.value,
+            recorded_at=self._now(),
+        )
+        try:
+            agent_step_from_row(row)  # Validate before it can be written.
+        except StoreCorrupted:
+            raise WorkflowError("invalid_agent_step") from None
+        return row
+
     # --- governance ----------------------------------------------------------
 
     def enforce_retention(self, now: datetime | None = None) -> int:
@@ -1378,7 +2612,9 @@ class WorkflowService:
     def _now(self) -> str:
         return aware_now(self._clock).astimezone(UTC).isoformat()
 
-    def _actor_permitted(self, actor: Actor, event: WorkflowEvent) -> bool:
+    def _actor_permitted(
+        self, actor: Actor, event: WorkflowEvent, *, dedicated: bool = False
+    ) -> bool:
         return (
             isinstance(actor, Actor)
             and isinstance(actor.kind, ActorKind)
@@ -1388,6 +2624,9 @@ class WorkflowService:
             and (
                 actor.kind is not ActorKind.ORCHESTRATOR or actor == ORCHESTRATOR_ACTOR
             )
+            and (actor.kind not in _DEDICATED_KINDS or dedicated is True)
+            and (actor.kind is not ActorKind.POLICY or actor == POLICY_ACTOR)
+            and (actor.kind is not ActorKind.APPROVAL or actor == APPROVAL_ACTOR)
             and event in EVENT_PERMISSIONS[actor.kind]
         )
 
@@ -1397,8 +2636,10 @@ class WorkflowService:
         actor: Actor,
         event: WorkflowEvent,
         expected_version: int,
+        *,
+        dedicated: bool = False,
     ) -> AuditReason | None:
-        if not self._actor_permitted(actor, event):
+        if not self._actor_permitted(actor, event, dedicated=dedicated):
             return AuditReason.EVENT_NOT_PERMITTED
         if (
             isinstance(expected_version, bool)
@@ -1445,6 +2686,31 @@ class WorkflowService:
         if (snapshot.tenant_id, snapshot.workflow_id) != (tenant_id, workflow_id):
             raise StoreCorrupted("Idempotent response workflow mismatch")
         checked: dict[str, object]
+        if operation == "approval.decide":
+            approvals = self._approval_records(
+                tenant_id, workflow_id, tx.approvals_for(tenant_id, workflow_id)
+            )
+            view = payload.get("approval")
+            stored_workflow = payload.get("workflow")
+            if (
+                stored.status != 200
+                or set(payload) != _APPROVAL_PAYLOAD_KEYS
+                or not isinstance(view, dict)
+                or set(view) != _APPROVAL_VIEW_KEYS
+                or view["outcome"] not in _APPROVAL_OUTCOMES
+                or not isinstance(stored_workflow, dict)
+                or stored_workflow.get("workflow_id") != workflow_id
+                or stored_workflow.get("tenant_id") != tenant_id
+                or _version(stored_workflow.get("version")) > snapshot.version
+                or not any(
+                    a.approval_id == view["approval_id"]
+                    and a.approver_id == actor.actor_id
+                    and a.decision.value == view["decision"]
+                    for a in approvals
+                )
+            ):
+                raise StoreCorrupted("Invalid approval replay")
+            return MutationResult(stored.status, payload, replayed=True)
         if operation == "workflow.escalate":
             if stored.status != 200 or snapshot.state is not WorkflowState.ESCALATED:
                 raise StoreCorrupted("Invalid escalation replay")
@@ -1541,6 +2807,49 @@ class WorkflowService:
         )
         audit_from_row(row)  # Validate before it can be written.
         tx.append_audit(row)
+
+
+_AUTHORIZATION_REFUSALS = frozenset(
+    {
+        AuditReason.APPROVER_NOT_INDEPENDENT,
+        AuditReason.HUMAN_ONLY_OPERATION,
+        AuditReason.APPROVER_INELIGIBLE,
+        AuditReason.APPROVAL_UNAUTHORIZED,
+    }
+)
+"""Durable reasons for approval attempts refused by the S03 authorizer."""
+
+_APPROVAL_REFUSALS = frozenset(
+    {
+        AuditReason.APPROVAL_NOT_PENDING,
+        AuditReason.APPROVAL_BINDING_MISMATCH,
+        AuditReason.APPROVAL_DUPLICATE,
+        AuditReason.APPROVAL_EXPIRED,
+        AuditReason.APPROVAL_INTEGRITY_FAILED,
+        AuditReason.APPROVAL_POLICY_CHANGED,
+        AuditReason.APPROVAL_TARGET_CHANGED,
+        AuditReason.APPROVER_INELIGIBLE,
+        AuditReason.DECISION_INTEGRITY_FAILED,
+    }
+)
+"""Reasons the approval domain may refuse an attempt with."""
+
+_INVALIDATION_REASONS = frozenset(
+    {
+        AuditReason.APPROVAL_INTEGRITY_FAILED,
+        AuditReason.DECISION_INTEGRITY_FAILED,
+        AuditReason.APPROVAL_POLICY_CHANGED,
+        AuditReason.APPROVAL_TARGET_CHANGED,
+        AuditReason.APPROVER_INELIGIBLE,
+    }
+)
+
+
+def _known_reason(value: str | None) -> AuditReason | None:
+    """Map a decision reason to an audit reason when one exists."""
+    if value is None or value not in {r.value for r in AuditReason}:
+        return None
+    return AuditReason(value)
 
 
 _REFUSALS: Mapping[AuditReason, type[WorkflowError]] = MappingProxyType(

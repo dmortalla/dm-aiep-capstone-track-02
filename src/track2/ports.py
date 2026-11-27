@@ -296,6 +296,66 @@ class AgentStepRow:
     recorded_at: str
 
 
+@dataclass(frozen=True)
+class PolicyDecisionRow:
+    """One append-only policy decision record (S08, FR-04).
+
+    Identifiers, enums, digests, integers, and timestamps only; never free
+    text. ``decision_digest`` is SHA-256 and ``decision_mac`` HMAC-SHA256 over
+    the canonical record; the workflow service and the S08 modules verify both.
+    """
+
+    decision_id: str
+    tenant_id: str
+    workflow_id: str
+    plan_kind: str
+    plan_hash: str
+    plan_version: int
+    outcome: str
+    reason: str | None
+    scope_policy_version: str | None
+    decision_policy_version: str | None
+    catalog_version: str
+    plan_risk: str
+    required_approvals: int
+    approver_role: str | None
+    steps_json: str
+    decided_at: str
+    expires_at: str | None
+    decision_digest: str
+    decision_mac: str
+    mode: str
+
+
+@dataclass(frozen=True)
+class ApprovalRow:
+    """One append-only human approval decision record (S08, FR-05).
+
+    Bound to the decision, plan kind, plan hash and version, steps (action,
+    target, target version), expiry, policy versions, and approver. The MAC
+    is HMAC-SHA256 over the canonical binding; it is integrity evidence, never
+    authority by itself.
+    """
+
+    approval_seq: int
+    approval_id: str
+    tenant_id: str
+    workflow_id: str
+    decision_id: str
+    plan_kind: str
+    plan_hash: str
+    plan_version: int
+    steps_json: str
+    approver_id: str
+    decision: str
+    expires_at: str
+    scope_policy_version: str
+    decision_policy_version: str
+    recorded_at: str
+    approval_mac: str
+    mode: str
+
+
 class WorkflowTransaction(Protocol):
     """Atomic primitives available inside one store transaction."""
 
@@ -371,6 +431,24 @@ class WorkflowTransaction(Protocol):
         """Return the workflow's agent-step records in durable order (S07)."""
         ...
 
+    def insert_policy_decision(self, row: PolicyDecisionRow) -> None:
+        """Append one policy decision record (S08); a duplicate raises."""
+        ...
+
+    def policy_decisions_for(
+        self, tenant_id: str, workflow_id: str
+    ) -> Sequence[PolicyDecisionRow]:
+        """Return the workflow's policy decision records (S08)."""
+        ...
+
+    def append_approval(self, row: ApprovalRow) -> int:
+        """Append one approval record (S08); return its durable sequence."""
+        ...
+
+    def approvals_for(self, tenant_id: str, workflow_id: str) -> Sequence[ApprovalRow]:
+        """Return the workflow's approval records in durable order (S08)."""
+        ...
+
 
 class WorkflowStore(Protocol):
     """Durable workflow state store (provider-independent)."""
@@ -399,6 +477,16 @@ class WorkflowStore(Protocol):
 
     def agent_steps(self, tenant_id: str, workflow_id: str) -> Sequence[AgentStepRow]:
         """Return the workflow's agent-step records in durable order (S07)."""
+        ...
+
+    def approvals(self, tenant_id: str, workflow_id: str) -> Sequence[ApprovalRow]:
+        """Return the workflow's approval records in durable order (S08)."""
+        ...
+
+    def policy_decisions(
+        self, tenant_id: str, workflow_id: str
+    ) -> Sequence[PolicyDecisionRow]:
+        """Return the workflow's policy decision records (S08)."""
         ...
 
 

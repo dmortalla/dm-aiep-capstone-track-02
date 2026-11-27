@@ -40,6 +40,7 @@ from opentelemetry.trace import Status, StatusCode
 from track2.action_catalog import CATALOG_VERSION, PlanRejected, validate_plan
 from track2.agents import context as context_agent
 from track2.agents import planning as planning_agent
+from track2.agents import risk_policy as risk_policy_agent
 from track2.agents import triage as triage_agent
 from track2.agents.base import (
     DEFAULT_BUDGETS,
@@ -402,6 +403,50 @@ class Orchestrator:
                 span.set_status(Status(StatusCode.ERROR, str(result.reason)))
         return result
 
+    def advise(
+        self, snapshot: WorkflowSnapshot, plan: Mapping[str, object]
+    ) -> AgentStepDraft:
+        """Run the advisory Risk/Policy agent for S08, without committing.
+
+        The agent runs under its own budget, the bounded model executor, the
+        per-workflow step and token caps, and the S07 telemetry. It has no
+        tools (ADR-006). Its validated output (``narrative_untrusted``,
+        ``requests_escalation``) is advisory data only; the S08 policy stage
+        records the draft and may only add scrutiny from it. The
+        orchestrator's event authority is unchanged: this method applies no
+        event and writes nothing.
+
+        Raises:
+            InvalidTransition: Unless the workflow is ``POLICY_EVALUATED``.
+        """
+        if snapshot.state is not WorkflowState.POLICY_EVALUATED:
+            raise InvalidTransition()
+        role = AgentRole.RISK_POLICY
+        history = self._workflows.agent_steps(snapshot.tenant_id, snapshot.workflow_id)
+        remaining = self._max_tokens - sum(
+            s.input_tokens + s.output_tokens for s in history
+        )
+        if len(history) >= self._max_steps or remaining <= 0:
+            return self._capped(role, history)
+
+        def run(
+            model: _ModelMeter, step_meter: StepMeter
+        ) -> tuple[Mapping[str, object], str | None]:
+            advisory = risk_policy_agent.run(
+                risk_policy_agent.RiskInput(
+                    snapshot.tenant_id,
+                    snapshot.workflow_id,
+                    plan,
+                    policy_requires_escalation=False,
+                ),
+                model,
+                step_meter,
+            )
+            return advisory.as_record(), None
+
+        draft, _ = self._execute(snapshot, role, history, remaining, runner=run)
+        return draft
+
     def resume(self) -> tuple[RunResult, ...]:
         """Continue every workflow left in an agent stage (crash recovery)."""
         rows = self._workflows.store.workflows_in_states(
@@ -537,6 +582,11 @@ class Orchestrator:
         role: AgentRole,
         history: Sequence[AgentStep],
         remaining_tokens: int,
+        *,
+        runner: Callable[
+            [_ModelMeter, StepMeter], tuple[Mapping[str, object], str | None]
+        ]
+        | None = None,
     ) -> tuple[AgentStepDraft, str | None]:
         budget = self._budgets[role]
         step_meter = StepMeter(budget.max_steps)
@@ -565,8 +615,10 @@ class Orchestrator:
             ),
         ) as span:
             try:
-                output, plan_hash = self._agent(
-                    snapshot, role, history, model, step_meter, budget
+                output, plan_hash = (
+                    runner(model, step_meter)
+                    if runner is not None
+                    else self._agent(snapshot, role, history, model, step_meter, budget)
                 )
                 if self.monotonic() >= deadline:
                     raise AgentRejected(AgentFailure.TIMEOUT)

@@ -145,3 +145,45 @@ Limits:
 - S07 ends at `PLANNED`. There is no policy, approval, dispatch, or verification wiring (S08, S09, S11), and no public orchestration endpoint.
 - The demo configures no telemetry exporter. Spans and metrics are verified in the tests with in-memory exporters.
 - S07 is pending review and owner acceptance.
+
+## S08 policy, risk, and approval demonstration (candidate)
+
+DETERMINISTIC — DETERMINISTIC FIXTURE MODEL, NOT A LIVE PROVIDER. All identities are SYNTHETIC local fixture principals. From the repository root, with the same environment:
+
+```powershell
+$env:PYTHONPATH = "src"
+.\.venv\Scripts\python.exe -m track2.policy_demo
+```
+
+This runs the real S07 orchestrator, the S08 policy stage and approval service, the S04 workflow service on SQLite (schema version 3), the S03 authorizer and HTTP API, and the fixture inventory and decision rules (`s08-decision-policy-v1`), in fresh databases under `EVIDENCE/s08-demo-*/`. The approval MAC key is a fresh synthetic key held only in memory. The 14 checks cover:
+
+1. The decision table over every catalog action class and both tenants.
+2. Narrative, confidence, and rationale invariance (identical decision digest).
+3. Cross-tenant, out-of-scope, and stale targets rejected before policy.
+4. No-action closure without an approval request.
+5. The advisory Risk/Policy agent adding scrutiny only (a "low risk" claim on a high-risk action still needs 2 approvals; forged fields escalate).
+6. Approval through the API, HMAC verification, and a two-approver race with one grant.
+7. SCN-02 rejection.
+8. Self-approval refused (submitter, triggerer, plan editor).
+9. Machine principals and the Power Automate callback principal refused.
+10. The wrong-tenant approver refused (SCN-04).
+11. Changed plan, target, or action, and action-versus-compensation binding, refused.
+12. Expiry, and an absent approval never becoming `APPROVED`.
+13. A tampered stored approval escalating.
+14. Restart at `POLICY_EVALUATED` resuming from the persisted decision; the secret canary absent; the mode label everywhere.
+
+Expect `overall=PASS (14/14 checks)` and a `normalized_digest` that is identical across runs. Results go to `EVIDENCE/s08-policy-demo.json`.
+
+Approval API (authenticated human approvers only; the approver comes from the verified principal, never the body):
+
+- `GET /v1/workflows/{id}/approval-request`: the exact binding to echo back, the decision, expiry, and the advisory narrative labelled untrusted.
+- `POST /v1/workflows/{id}/approvals` with an `Idempotency-Key` and exactly `decision`, `plan_hash`, `workflow_version`, and `steps`.
+
+Limits:
+
+- Strict HITL: every side-effecting plan needs at least one independent human approval; there is no automated pre-approval (Q-04 decided "No").
+- S08 ends at `APPROVED`. No dispatch path is composed (S09). There is no approval UI (S13).
+- Compensation approval binding is proven at the binding level; the compensation lifecycle is S11.
+- The MAC key is synthetic and in memory; live identity, inventory, and key management are S10 and S14. A database reopened with a different key fails closed.
+- The demo configures no telemetry exporter. Policy and approval spans and metrics are verified in the tests with in-memory exporters. The S04 to S06 instrumentation gap (R-08) is unchanged.
+- S08 is pending independent review and owner acceptance.

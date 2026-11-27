@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from threading import Lock
 from wsgiref.types import StartResponse, WSGIEnvironment
 
+from track2.approvals import ApprovalRequestInvalid
 from track2.audit import AuthorizationAuditLog
 from track2.authorization import Reason
 from track2.contracts import Mode
@@ -31,6 +32,7 @@ from track2.identity import (
 from track2.operations import AccessDenied, OperationUnavailable, SecureOperations
 from track2.rag import RagError
 from track2.workflow import (
+    ApprovalRefused,
     EventNotPermitted,
     IdempotencyConflict,
     IdempotencyRequest,
@@ -100,8 +102,13 @@ AUTHORITY_FIELDS = frozenset(
 """Body fields that try to assert authority; always rejected (SEC-04a)."""
 
 _WORKFLOW_PATH = re.compile(r"/v1/workflows/([^/]+)")
-_WORKFLOW_SUBPATH = re.compile(r"/v1/workflows/([^/]+)/(detail|audit|escalations)")
+_WORKFLOW_SUBPATH = re.compile(
+    r"/v1/workflows/([^/]+)/(detail|audit|escalations|approvals|approval-request)"
+)
 _IDEMPOTENCY_HEADER = "HTTP_IDEMPOTENCY_KEY"
+MAX_BODY_LIST_ITEMS = 5
+STRUCTURED_FIELDS = frozenset({"steps"})
+"""The only body field that may hold a list (S08 approval binding steps)."""
 
 _WORKFLOW_ERRORS: Mapping[type[WorkflowError], tuple[int, str]] = {
     SignalInvalid: (400, "invalid_signal"),
@@ -110,10 +117,13 @@ _WORKFLOW_ERRORS: Mapping[type[WorkflowError], tuple[int, str]] = {
     VersionConflict: (409, "version_conflict"),
     IdempotencyConflict: (409, "idempotency_key_conflict"),
     EventNotPermitted: (403, "forbidden"),
+    ApprovalRequestInvalid: (400, "invalid_approval_request"),
+    ApprovalRefused: (409, "approval_refused"),
 }
-"""Sanitized HTTP outcomes for workflow refusals (S04)."""
+"""Sanitized HTTP outcomes for workflow refusals (S04, S08)."""
 
-_Body = dict[str, str | int]
+_Scalar = str | int
+_Body = dict[str, _Scalar | list[dict[str, _Scalar]]]
 _Response = tuple[int, dict[str, object]]
 
 
@@ -224,7 +234,9 @@ class ApiApp:
         self._rate_limit(principal)
         if any(name in environ for name in FORBIDDEN_HEADERS):
             raise _Reject(400, "forged_authority_claim")
-        body = _read_body(environ, method, length)
+        sub = _WORKFLOW_SUBPATH.fullmatch(path)
+        structured = sub is not None and sub.group(2) == "approvals"
+        body = _read_body(environ, method, length, structured=structured)
         try:
             return route(principal, body)
         except AccessDenied as denied:
@@ -237,6 +249,8 @@ class ApiApp:
             return 503, {"error": "operation_unavailable"}
         except RagError:
             return 400, {"error": "invalid_query"}
+        except ApprovalRefused as refused:
+            return 409, {"error": "approval_refused", "reason": refused.reason.value}
         except WorkflowError as error:
             status, code = _WORKFLOW_ERRORS.get(type(error), (400, "invalid_request"))
             return status, {"error": code}
@@ -266,6 +280,13 @@ class ApiApp:
                     "POST",
                     self._mutation(environ, path, self._escalation(workflow_id)),
                 )
+            elif action == "approvals":
+                expected, handler = (
+                    "POST",
+                    self._mutation(environ, path, self._approval(workflow_id)),
+                )
+            elif action == "approval-request":
+                expected, handler = "GET", self._approval_request(workflow_id)
             elif action == "audit":
                 expected, handler = "GET", self._workflow_audit(workflow_id)
             else:
@@ -431,6 +452,33 @@ class ApiApp:
 
         return perform
 
+    def _approval(
+        self, workflow_id: str
+    ) -> Callable[[VerifiedPrincipal, _Body, IdempotencyRequest], MutationResult]:
+        """S08 approval decision: exactly the binding fields, no authority."""
+
+        def perform(
+            principal: VerifiedPrincipal,
+            body: _Body,
+            idempotency: IdempotencyRequest,
+        ) -> MutationResult:
+            fields = _require_fields(
+                body, {"decision", "plan_hash", "workflow_version", "steps"}, set()
+            )
+            return self._operations.decide_approval(
+                principal, workflow_id, fields, idempotency
+            )
+
+        return perform
+
+    def _approval_request(
+        self, workflow_id: str
+    ) -> Callable[[VerifiedPrincipal, _Body | None], _Response]:
+        def read(principal: VerifiedPrincipal, body: _Body | None) -> _Response:
+            return 200, self._operations.approval_request_view(principal, workflow_id)
+
+        return read
+
     def _workflow_detail(
         self, workflow_id: str
     ) -> Callable[[VerifiedPrincipal, _Body | None], _Response]:
@@ -516,7 +564,34 @@ def _content_length(environ: WSGIEnvironment) -> int:
     return length
 
 
-def _read_body(environ: WSGIEnvironment, method: object, length: int) -> _Body | None:
+def _scalar(value: object) -> _Scalar:
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise _Reject(400, "invalid_field")
+    if isinstance(value, str) and len(value) > 128:
+        raise _Reject(400, "invalid_field")
+    return value
+
+
+def _structured(value: object) -> list[dict[str, _Scalar]]:
+    """A bounded list of flat objects of scalars (approval binding steps)."""
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_BODY_LIST_ITEMS:
+        raise _Reject(400, "invalid_field")
+    items: list[dict[str, _Scalar]] = []
+    for item in value:
+        if not isinstance(item, dict) or len(item) > 8:
+            raise _Reject(400, "invalid_field")
+        flat: dict[str, _Scalar] = {}
+        for key, child in item.items():
+            if key.lower() in AUTHORITY_FIELDS:
+                raise _Reject(400, "forged_authority_claim")
+            flat[key] = _scalar(child)
+        items.append(flat)
+    return items
+
+
+def _read_body(
+    environ: WSGIEnvironment, method: object, length: int, *, structured: bool = False
+) -> _Body | None:
     if method != "POST":
         if length:
             raise _Reject(400, "body_not_allowed")
@@ -545,11 +620,10 @@ def _read_body(environ: WSGIEnvironment, method: object, length: int) -> _Body |
     for key, value in parsed.items():
         if key.lower() in AUTHORITY_FIELDS:
             raise _Reject(400, "forged_authority_claim")
-        if isinstance(value, bool) or not isinstance(value, (str, int)):
-            raise _Reject(400, "invalid_field")
-        if isinstance(value, str) and len(value) > 128:
-            raise _Reject(400, "invalid_field")
-        body[key] = value
+        if structured and key in STRUCTURED_FIELDS:
+            body[key] = _structured(value)
+        else:
+            body[key] = _scalar(value)
     return body
 
 

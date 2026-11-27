@@ -14,10 +14,15 @@ Design (S04, owner-approved SQLite for local durability):
   workflow service validates every row it reads.
 * Audit rows are append-only at the database level: triggers abort any
   ``UPDATE`` and any ``DELETE`` outside a retention purge window.
-* Schema version 2 (S07) adds the append-only ``agent_steps`` table. A
-  version-1 database is migrated in one exclusive transaction; a failed
-  migration rolls back completely and leaves the database at version 1.
-  Any other version fails closed.
+* Schema version 2 (S07) adds the append-only ``agent_steps`` table.
+* Schema version 3 (S08) adds the append-only, tenant-owned
+  ``policy_decisions`` and ``approvals`` tables. A version-2 database is
+  migrated to version 3 in one exclusive transaction, and a version-1
+  database is migrated through version 2 to version 3 in one exclusive
+  transaction. A failed migration rolls back completely and leaves the
+  database at its previous version; existing rows are never rewritten. Any
+  other version, or a database missing an object its version requires,
+  fails closed.
 """
 
 import sqlite3
@@ -27,18 +32,21 @@ from pathlib import Path
 
 from track2.ports import (
     AgentStepRow,
+    ApprovalRow,
     AuditEventRow,
     DispatchIntentRow,
     IdempotencyRow,
+    PolicyDecisionRow,
     StoreCorrupted,
     StoreUnavailable,
     WorkflowRow,
     WorkflowTransaction,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 BUSY_TIMEOUT_MS = 5000
 MAX_AGENT_OUTPUT_BYTES = 8192
+MAX_STEPS_JSON_BYTES = 4096
 
 _SCHEMA_V2_OBJECTS = (
     "agent_steps",
@@ -100,6 +108,136 @@ _MIGRATION_V1_TO_V2 = (
     _AGENT_STEPS_DDL + "UPDATE schema_info SET version = 2 WHERE version = 1;\n"
 )
 """Applied in one exclusive transaction to a version-1 database."""
+
+_SCHEMA_V3_OBJECTS = (
+    "policy_decisions",
+    "policy_decisions_by_workflow",
+    "policy_decisions_no_update",
+    "policy_decisions_no_delete",
+    "policy_decisions_owned_workflow",
+    "approvals",
+    "approvals_by_workflow",
+    "approvals_no_update",
+    "approvals_no_delete",
+    "approvals_bound_decision",
+)
+
+_POLICY_DDL = f"""
+CREATE TABLE IF NOT EXISTS policy_decisions (
+    decision_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    workflow_id TEXT NOT NULL,
+    plan_kind TEXT NOT NULL CHECK (plan_kind IN ('action', 'compensation')),
+    plan_hash TEXT NOT NULL,
+    plan_version INTEGER NOT NULL CHECK (plan_version >= 1),
+    outcome TEXT NOT NULL CHECK (outcome IN (
+        'deny', 'no_action', 'approval_required', 'target_rejected', 'policy_error'
+    )),
+    reason TEXT,
+    scope_policy_version TEXT,
+    decision_policy_version TEXT,
+    catalog_version TEXT NOT NULL,
+    plan_risk TEXT NOT NULL,
+    required_approvals INTEGER NOT NULL
+        CHECK (required_approvals >= 0 AND required_approvals <= 3),
+    approver_role TEXT,
+    steps_json TEXT NOT NULL
+        CHECK (length(CAST(steps_json AS BLOB)) <= {MAX_STEPS_JSON_BYTES}),
+    decided_at TEXT NOT NULL,
+    expires_at TEXT,
+    decision_digest TEXT NOT NULL,
+    decision_mac TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    UNIQUE (tenant_id, workflow_id, plan_kind, plan_hash),
+    CHECK ((outcome = 'approval_required') = (required_approvals >= 1)),
+    CHECK ((outcome = 'approval_required') = (expires_at IS NOT NULL)),
+    CHECK ((outcome = 'approval_required') = (approver_role IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS policy_decisions_by_workflow
+    ON policy_decisions (tenant_id, workflow_id);
+CREATE TRIGGER IF NOT EXISTS policy_decisions_no_update
+BEFORE UPDATE ON policy_decisions
+BEGIN
+    SELECT RAISE(ABORT, 'policy decisions are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS policy_decisions_no_delete
+BEFORE DELETE ON policy_decisions
+BEGIN
+    SELECT RAISE(ABORT, 'policy decisions are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS policy_decisions_owned_workflow
+BEFORE INSERT ON policy_decisions
+WHEN NOT EXISTS (
+    SELECT 1 FROM workflows
+    WHERE workflows.workflow_id = NEW.workflow_id
+    AND workflows.tenant_id = NEW.tenant_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'policy decision workflow not owned by tenant');
+END;
+CREATE TABLE IF NOT EXISTS approvals (
+    approval_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    approval_id TEXT NOT NULL UNIQUE,
+    tenant_id TEXT NOT NULL,
+    workflow_id TEXT NOT NULL,
+    decision_id TEXT NOT NULL,
+    plan_kind TEXT NOT NULL CHECK (plan_kind IN ('action', 'compensation')),
+    plan_hash TEXT NOT NULL,
+    plan_version INTEGER NOT NULL CHECK (plan_version >= 1),
+    steps_json TEXT NOT NULL
+        CHECK (length(CAST(steps_json AS BLOB)) <= {MAX_STEPS_JSON_BYTES}),
+    approver_id TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('approve', 'reject')),
+    expires_at TEXT NOT NULL,
+    scope_policy_version TEXT NOT NULL,
+    decision_policy_version TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    approval_mac TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    UNIQUE (tenant_id, workflow_id, decision_id, approver_id)
+);
+CREATE INDEX IF NOT EXISTS approvals_by_workflow
+    ON approvals (tenant_id, workflow_id, approval_seq);
+CREATE TRIGGER IF NOT EXISTS approvals_no_update BEFORE UPDATE ON approvals
+BEGIN
+    SELECT RAISE(ABORT, 'approvals are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS approvals_no_delete BEFORE DELETE ON approvals
+BEGIN
+    SELECT RAISE(ABORT, 'approvals are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS approvals_bound_decision BEFORE INSERT ON approvals
+WHEN NOT EXISTS (
+    SELECT 1 FROM policy_decisions d
+    WHERE d.decision_id = NEW.decision_id
+    AND d.tenant_id = NEW.tenant_id
+    AND d.workflow_id = NEW.workflow_id
+    AND d.plan_kind = NEW.plan_kind
+    AND d.plan_hash = NEW.plan_hash
+    AND d.plan_version = NEW.plan_version
+    AND d.outcome = 'approval_required'
+)
+BEGIN
+    SELECT RAISE(ABORT, 'approval not bound to a tenant decision');
+END;
+"""
+
+_MIGRATION_V2_TO_V3 = (
+    _POLICY_DDL + "UPDATE schema_info SET version = 3 WHERE version = 2;\n"
+)
+"""Applied in one exclusive transaction to a version-2 database (S08)."""
+
+_DECISION_COLUMNS = (
+    "decision_id, tenant_id, workflow_id, plan_kind, plan_hash, plan_version, "
+    "outcome, reason, scope_policy_version, decision_policy_version, "
+    "catalog_version, plan_risk, required_approvals, approver_role, steps_json, "
+    "decided_at, expires_at, decision_digest, decision_mac, mode"
+)
+_APPROVAL_COLUMNS = (
+    "approval_seq, approval_id, tenant_id, workflow_id, decision_id, plan_kind, "
+    "plan_hash, plan_version, steps_json, approver_id, decision, expires_at, "
+    "scope_policy_version, decision_policy_version, recorded_at, approval_mac, mode"
+)
 
 _AGENT_COLUMNS = (
     "step_seq, tenant_id, workflow_id, agent_role, attempt, outcome, reason, "
@@ -457,6 +595,81 @@ class _Transaction:
         ).fetchall()
         return [AgentStepRow(*row) for row in rows]
 
+    def insert_policy_decision(self, row: PolicyDecisionRow) -> None:
+        self._db.execute(
+            f"INSERT INTO policy_decisions ({_DECISION_COLUMNS}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                row.decision_id,
+                row.tenant_id,
+                row.workflow_id,
+                row.plan_kind,
+                row.plan_hash,
+                row.plan_version,
+                row.outcome,
+                row.reason,
+                row.scope_policy_version,
+                row.decision_policy_version,
+                row.catalog_version,
+                row.plan_risk,
+                row.required_approvals,
+                row.approver_role,
+                row.steps_json,
+                row.decided_at,
+                row.expires_at,
+                row.decision_digest,
+                row.decision_mac,
+                row.mode,
+            ),
+        )
+
+    def policy_decisions_for(
+        self, tenant_id: str, workflow_id: str
+    ) -> Sequence[PolicyDecisionRow]:
+        rows = self._db.execute(
+            f"SELECT {_DECISION_COLUMNS} FROM policy_decisions "
+            "WHERE tenant_id = ? AND workflow_id = ? ORDER BY rowid",
+            (tenant_id, workflow_id),
+        ).fetchall()
+        return [PolicyDecisionRow(*row) for row in rows]
+
+    def append_approval(self, row: ApprovalRow) -> int:
+        cursor = self._db.execute(
+            "INSERT INTO approvals ("
+            + _APPROVAL_COLUMNS.removeprefix("approval_seq, ")
+            + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                row.approval_id,
+                row.tenant_id,
+                row.workflow_id,
+                row.decision_id,
+                row.plan_kind,
+                row.plan_hash,
+                row.plan_version,
+                row.steps_json,
+                row.approver_id,
+                row.decision,
+                row.expires_at,
+                row.scope_policy_version,
+                row.decision_policy_version,
+                row.recorded_at,
+                row.approval_mac,
+                row.mode,
+            ),
+        )
+        sequence = cursor.lastrowid
+        if sequence is None:
+            raise StoreUnavailable("Approval append failed")
+        return sequence
+
+    def approvals_for(self, tenant_id: str, workflow_id: str) -> Sequence[ApprovalRow]:
+        rows = self._db.execute(
+            f"SELECT {_APPROVAL_COLUMNS} FROM approvals "
+            "WHERE tenant_id = ? AND workflow_id = ? ORDER BY approval_seq",
+            (tenant_id, workflow_id),
+        ).fetchall()
+        return [ApprovalRow(*row) for row in rows]
+
 
 class SqliteWorkflowStore:
     """Durable SQLite implementation of the workflow store port."""
@@ -464,13 +677,14 @@ class SqliteWorkflowStore:
     def __init__(self, path: Path) -> None:
         """Open (and if new, initialize) the database at ``path``.
 
-        A new database is created at version 2. A version-1 database is
-        migrated to version 2 in one exclusive transaction that either fully
-        applies or fully rolls back (existing rows are never rewritten).
+        A new database is created at version 3. A version-2 database is
+        migrated to version 3, and a version-1 database through version 2 to
+        version 3, each in one exclusive transaction that either fully applies
+        or fully rolls back (existing rows are never rewritten).
 
         Raises:
-            StoreCorrupted: If the schema version is unknown, or a version-2
-                database lacks its agent-step objects.
+            StoreCorrupted: If the schema version is unknown, or the database
+                lacks an object its version requires.
             StoreUnavailable: If the database cannot be opened or migrated.
         """
         self._path = Path(path)
@@ -487,25 +701,39 @@ class SqliteWorkflowStore:
                         db,
                         _SCHEMA
                         + _AGENT_STEPS_DDL
+                        + _POLICY_DDL
                         + "INSERT OR IGNORE INTO schema_info (singleton, version) "
                         f"VALUES (1, {SCHEMA_VERSION});\n",
                     )
                 row = db.execute("SELECT version FROM schema_info").fetchone()
                 if row is not None and row[0] == 1:
-                    self._script(db, _MIGRATION_V1_TO_V2)
+                    # v1 -> v2 -> v3 in one exclusive transaction. Module
+                    # attributes are read at call time (failure simulation).
+                    self._script(db, _MIGRATION_V1_TO_V2 + _MIGRATION_V2_TO_V3)
                     row = db.execute("SELECT version FROM schema_info").fetchone()
-                present = {
-                    name
-                    for (name,) in db.execute(
-                        "SELECT name FROM sqlite_master WHERE name LIKE 'agent_steps%'"
-                    )
-                }
+                elif row is not None and row[0] == 2:
+                    if not set(_SCHEMA_V2_OBJECTS) <= self._objects(db):
+                        raise StoreCorrupted("Workflow store schema is incomplete")
+                    self._script(db, _MIGRATION_V2_TO_V3)
+                    row = db.execute("SELECT version FROM schema_info").fetchone()
+                present = self._objects(db)
         except sqlite3.Error:
             raise StoreUnavailable("Workflow store unavailable") from None
         if row is None or row[0] != SCHEMA_VERSION:
             raise StoreCorrupted("Unexpected workflow store schema version")
-        if not set(_SCHEMA_V2_OBJECTS) <= present:
+        if not set(_SCHEMA_V2_OBJECTS + _SCHEMA_V3_OBJECTS) <= present:
             raise StoreCorrupted("Workflow store schema is incomplete")
+
+    @staticmethod
+    def _objects(db: sqlite3.Connection) -> set[str]:
+        """Names of the S07 and S08 schema objects present."""
+        return {
+            name
+            for (name,) in db.execute(
+                "SELECT name FROM sqlite_master WHERE name LIKE 'agent_steps%' "
+                "OR name LIKE 'policy_decisions%' OR name LIKE 'approvals%'"
+            )
+        }
 
     @staticmethod
     def _script(db: sqlite3.Connection, body: str) -> None:
@@ -587,6 +815,26 @@ class SqliteWorkflowStore:
             (tenant_id, workflow_id),
         )
         return [AgentStepRow(*row) for row in rows]  # type: ignore[arg-type]
+
+    def approvals(self, tenant_id: str, workflow_id: str) -> Sequence[ApprovalRow]:
+        """Return the workflow's approval records in durable order (S08)."""
+        rows = self._read(
+            f"SELECT {_APPROVAL_COLUMNS} FROM approvals "
+            "WHERE tenant_id = ? AND workflow_id = ? ORDER BY approval_seq",
+            (tenant_id, workflow_id),
+        )
+        return [ApprovalRow(*row) for row in rows]  # type: ignore[arg-type]
+
+    def policy_decisions(
+        self, tenant_id: str, workflow_id: str
+    ) -> Sequence[PolicyDecisionRow]:
+        """Return the workflow's policy decision records (S08)."""
+        rows = self._read(
+            f"SELECT {_DECISION_COLUMNS} FROM policy_decisions "
+            "WHERE tenant_id = ? AND workflow_id = ? ORDER BY rowid",
+            (tenant_id, workflow_id),
+        )
+        return [PolicyDecisionRow(*row) for row in rows]  # type: ignore[arg-type]
 
     def workflows_in_states(self, states: Sequence[str]) -> Sequence[WorkflowRow]:
         """Return workflows of every tenant in the given states (recovery)."""

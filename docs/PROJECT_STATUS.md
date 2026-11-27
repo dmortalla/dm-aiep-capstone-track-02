@@ -80,6 +80,22 @@ S07 (multi-agent orchestration) is implemented as one candidate on baseline `9e4
 
 Deferred: policy, approvals, and the pre-policy target check (S08); dispatch (S09); live model adapters and live budgets (S10); verification wiring and compensation (S11); the SCN-01 span tree, exporters, and the S04–S06 instrumentation gaps (S12, R-08). There is no public orchestration endpoint. No requirement is marked Verified.
 
+## S08 candidate update (2026-11-26)
+
+S08 (policy, risk, and human approvals) is implemented as one candidate on baseline `9a4b2a07e22f8c78e524a2a00fb72bc1b5b1781b` (the S07 commit), following the Step 126 plan and the owner decisions H1(a), H2(a), H3(a), and H4(a). It is pending independent review.
+
+- **Policy engine (FR-04, SEC-04c).** A deterministic decision table over the validated plan, the catalog, the re-checked inventory, and the versioned tenant rules `s08-decision-policy-v1` decides deny, no-action closure, or approval required (count and `approver` role). Narrative, confidence, and rationale are not inputs (AST and invariance tests). The Risk/Policy agent runs as an advisory step and can only escalate.
+- **Pre-policy target check (SEC-02 slice).** Every plan target is re-checked through the S03 authorizer (ownership, ambiguity, scope, freshness, recorded version) and against the action's target type before policy. Failures escalate before policy.
+- **Strict HITL (H1, Q-04).** Every side-effecting plan, compensation included, needs at least one independent human approval. Q-04 is decided "No": there is no automated pre-approval and no ADR change.
+- **Actors (H2).** Two equality-checked application actors, `POLICY_ACTOR` and `APPROVAL_ACTOR`, apply only their own events through dedicated workflow-service methods. A grant or rejection commits only with the verified human's approval record. Humans still cannot apply approval events directly (the S04 test is unchanged).
+- **Approvals (FR-05, SCN-02, SCN-04 part 3).** `POST /v1/workflows/{id}/approvals` and `GET /v1/workflows/{id}/approval-request` for authenticated human approvers only. Approvals are bound to plan kind, plan hash and version, steps, and the server-assigned expiry. Replay, duplicates, concurrency, expiry, tampering, revoked authority, and policy or target change are handled fail closed.
+- **Integrity.** Decision and approval records carry HMAC-SHA256 MACs over a canonical, domain-separated encoding, with the key only from the secrets port (a fresh synthetic key in deterministic mode). Constant-time verification; any failure escalates.
+- **Persistence (H3).** The SQLite store is now schema version 3, adding the append-only, tenant-owned `policy_decisions` and `approvals` tables. Version-2 databases migrate in one transaction, and version-1 databases through version 2 in one transaction; a failed migration rolls back completely. Two expectations in the accepted S07 test were updated for the version progression only.
+- **Telemetry (H4).** `policy.py` and `approvals.py` use the OpenTelemetry API only (the S07 import allowlist was extended for these two modules; the SDK and exporter bans are unchanged). Policy and approval spans and metrics, including the pending-approvals gauge, are verified with in-memory exporters. R-08 is unchanged.
+- **Demonstration.** `python -m track2.policy_demo` (14 checks, identical normalized results on two runs).
+
+Deferred: dispatch and its re-checks (S09); live identity, inventory, and key management (S10, S14); the compensation lifecycle (S11); exporters, the SCN-01 span tree, and the S04–S06 instrumentation gaps (S12, R-08); the approval UI (S13). No requirement is marked Verified.
+
 ## Summary
 
 | Item | State |
@@ -110,7 +126,7 @@ Deferred: policy, approvals, and the pre-policy target check (S08); dispatch (S0
 | S05 Production RAG | In progress (candidate pending independent review) |
 | S06 Tool harness and MCP security | In progress (candidate pending independent review) |
 | S07 Multi-agent orchestration | In progress (candidate pending independent review) |
-| S08 Policy and human approvals | Planned |
+| S08 Policy and human approvals | In progress (candidate pending independent review) |
 | S09 Power Automate integration | Planned |
 | S10 GCP and Vertex AI live adapters | Planned |
 | S11 Verification, compensation, and recovery | Planned |
@@ -150,7 +166,7 @@ Deferred: policy, approvals, and the pre-policy target check (S08); dispatch (S0
 | Q-01 | The course source reached the Builder as an owner-pasted screenshot and is transcribed in `docs/REQUIREMENTS.md` section 1. It is **not** independently source-verified, and the original PNG is not in the repository. Please supply the original PNG so it is preserved unmodified as authoritative source evidence (for example under `docs/source/`, outside the S01 write list), then the transcription is compared with it and any discrepancy is reported. | **Open** until the original evidence is in the repository and compared |
 | Q-02 | Numeric thresholds for evaluation and SLOs are not in the course source. Confirm they are set in S12 as project targets for owner approval. | Open, decided in S12 |
 | Q-03 | Is a Microsoft tenant with Power Automate (including the HTTP trigger) available for E4 evidence? If not, PA-04 is Not met and the release is a deterministic milestone only. | **Deferred to S09** (owner decision, 2026-11-11) |
-| Q-04 | Should any action class ever be pre-approved by policy? | **Deferred to S08.** Strict HITL stays the default, compensation included. Any change needs the owner's decision and a superseding ADR. |
+| Q-04 | Should any action class ever be pre-approved by policy? | **Decided "No" for S08 (owner decision H1(a), 2026-11-26).** Strict HITL stays: no action class is pre-approved, compensation included; enforced by the rules validator and a property test. Any future change needs the owner's decision and a superseding ADR. |
 | Q-05 | Proposed technology choices are not owner-approved implementation choices: SQLite for the local store, Cloud SQL for PostgreSQL with pgvector, Terraform, an HTTP API framework, Secret Manager, **Cloud Run, Artifact Registry, and Cloud Trace / Monitoring / Logging**. Each is confirmed or replaced in S02, S04, S05, S10, or S14. Please confirm that approach, or approve specific choices now. | Open |
 | Q-06 | Which authoritative system of record supplies the live tenant resource inventory (ARCHITECTURE.md section 4.2)? No provider implementation is assumed. | Open, decided before S10 (no live dispatch without a validated source) |
 

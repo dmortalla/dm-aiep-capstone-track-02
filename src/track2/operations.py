@@ -11,17 +11,20 @@ from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
+from track2.approvals import ApprovalRequest, ApprovalService
 from track2.audit import AuthorizationAuditLog, AuthorizationAuditRecord
 from track2.authorization import (
     AuthorizationDecision,
     Authorizer,
     Evaluation,
     Operation,
+    Reason,
     ResourceRef,
     ResourceType,
 )
 from track2.contracts import WorkflowRecord
 from track2.identity import PrincipalKind, VerifiedPrincipal, is_identifier
+from track2.policy import reason_from_authorizer
 from track2.ports import RoleDirectory, StoreUnavailable, WorkflowReader
 from track2.rag import GroundedContext, KnowledgeService, RagError, clearance_for
 from track2.workflow import (
@@ -31,9 +34,23 @@ from track2.workflow import (
     IdempotencyRequest,
     IntakeSignal,
     MutationResult,
+    WorkflowNotFound,
     WorkflowService,
     WorkflowSnapshot,
 )
+
+_NO_DURABLE_REFUSAL = frozenset(
+    {
+        Reason.RESOURCE_NOT_FOUND,
+        Reason.CROSS_TENANT,
+        Reason.OWNERSHIP_CONFLICT,
+        Reason.OWNERSHIP_AMBIGUOUS,
+        Reason.UNVERIFIED_PRINCIPAL,
+        Reason.PRINCIPAL_EXPIRED,
+        Reason.MALFORMED_CONTEXT,
+    }
+)
+"""Denials that must not touch the workflow (it may not be the caller's)."""
 
 DecisionSink = Callable[[AuthorizationDecision], None]
 
@@ -95,6 +112,7 @@ class SecureOperations:
         on_decision: DecisionSink | None = None,
         workflow_service: WorkflowService | None = None,
         knowledge: KnowledgeService | None = None,
+        approvals: ApprovalService | None = None,
     ) -> None:
         """Create the boundary.
 
@@ -108,6 +126,7 @@ class SecureOperations:
             workflow_service: Durable workflow service (S04); absent in the
                 fixture-only S03 composition.
             knowledge: Retrieval service (S05); absent unless composed.
+            approvals: Human approval service (S08); absent unless composed.
         """
         self._authorizer = authorizer
         self._workflows = workflows
@@ -116,6 +135,7 @@ class SecureOperations:
         self._audit = audit
         self._workflow_service = workflow_service
         self._knowledge = knowledge
+        self._approvals = approvals
 
     def read_workflow(
         self, principal: VerifiedPrincipal, workflow_id: str
@@ -392,6 +412,98 @@ class SecureOperations:
                 actor, self._tenant(evaluation), owned, expected_version, idempotency
             )
         )
+
+    # --- S08 human approvals -------------------------------------------------
+
+    def decide_approval(
+        self,
+        principal: VerifiedPrincipal,
+        workflow_id: str,
+        body: Mapping[str, object],
+        idempotency: IdempotencyRequest,
+    ) -> MutationResult:
+        """Record an authenticated human approver's decision (FR-05).
+
+        The S03 authorizer runs first (``approval.decide``): human only,
+        approver role in the tenant, no SoD conflict, the workflow owned by
+        the caller's tenant, and independence. A denial is audited in the
+        authorization log and, for the caller's own workflow, as a durable
+        ``approval_refused`` event; the workflow keeps waiting. The approver
+        identity comes only from the verified principal, never the body.
+
+        Raises:
+            AccessDenied: Authorization denied; nothing else happened.
+            ApprovalRequestInvalid, ApprovalRefused, IdempotencyConflict:
+                Sanitized refusals.
+            OperationUnavailable: A required source or the store failed.
+        """
+        try:
+            evaluation = self._require(
+                principal,
+                Operation.APPROVAL_DECIDE,
+                ResourceRef(ResourceType.WORKFLOW, workflow_id),
+            )
+        except AccessDenied as denied:
+            self._durable_refusal(principal, workflow_id, denied.decision.reason)
+            raise
+        owned = self._owned_workflow(evaluation)
+        tenant = self._tenant(evaluation)
+        request = ApprovalRequest.parse(body)
+        approvals = self._approval_service()
+        actor = Actor(ActorKind.HUMAN, principal.principal_id)
+        return self._stored(
+            lambda: approvals.decide(actor, tenant, owned, request, idempotency)
+        )
+
+    def approval_request_view(
+        self, principal: VerifiedPrincipal, workflow_id: str
+    ) -> dict[str, object]:
+        """The approval request an eligible approver of the tenant may decide.
+
+        Authorized as ``approval.decide`` so only eligible, independent human
+        approvers of the workflow's tenant can read it. The advisory
+        Risk/Policy narrative is included, labelled untrusted.
+        """
+        evaluation = self._require(
+            principal,
+            Operation.APPROVAL_DECIDE,
+            ResourceRef(ResourceType.WORKFLOW, workflow_id),
+        )
+        owned = self._owned_workflow(evaluation)
+        tenant = self._tenant(evaluation)
+        approvals = self._approval_service()
+        return self._stored(lambda: approvals.request_view(tenant, owned))
+
+    def _durable_refusal(
+        self, principal: VerifiedPrincipal, workflow_id: str, reason: Reason
+    ) -> None:
+        approvals, service = self._approvals, self._workflow_service
+        audit_reason = reason_from_authorizer(reason)
+        if approvals is not None:
+            approvals.record_refused_attempt(audit_reason)
+        if service is None or reason in _NO_DURABLE_REFUSAL:
+            return
+        kind = (
+            ActorKind.HUMAN
+            if principal.kind is PrincipalKind.HUMAN
+            else ActorKind.SERVICE
+        )
+        try:
+            service.record_approval_refusal(
+                Actor(kind, principal.principal_id),
+                principal.tenant_id,
+                workflow_id,
+                audit_reason,
+            )
+        except WorkflowNotFound:
+            return  # Not the caller's workflow: nothing to record against.
+        except StoreUnavailable:
+            raise OperationUnavailable("Workflow store unavailable") from None
+
+    def _approval_service(self) -> ApprovalService:
+        if self._approvals is None:
+            raise OperationUnavailable("Approval service unavailable")
+        return self._approvals
 
     # --- S05 retrieval -------------------------------------------------------
 

@@ -308,6 +308,23 @@ class Evaluation:
     actor_roles: frozenset[str] | None = None
 
 
+@dataclass(frozen=True)
+class PolicyTargetCheck:
+    """Sanitized result of the trusted S08 pre-policy target check.
+
+    ``record`` is present only when ``reason`` is ``ALLOWED``.
+    """
+
+    reason: Reason
+    record: InventoryRecord | None
+    policy_version: str | None
+
+    @property
+    def allowed(self) -> bool:
+        """True only for a passing check with its authoritative record."""
+        return self.reason is Reason.ALLOWED and self.record is not None
+
+
 class _Denied(Exception):
     def __init__(self, reason: Reason) -> None:
         super().__init__(reason.value)
@@ -565,6 +582,122 @@ class Authorizer:
             )
         raise _Denied(Reason.MALFORMED_CONTEXT)
 
+    # --- S08 trusted, principal-free checks ------------------------------------
+
+    def check_policy_target(
+        self, tenant_id: str, resource_id: str, *, expected_version: int
+    ) -> PolicyTargetCheck:
+        """Re-check one plan target before policy (SEC-02 pre-policy slice).
+
+        Called only by the application's policy and approval services, never
+        on a caller's behalf, so no principal is involved. It reuses the S03
+        ownership, ambiguity, scope, and freshness checks against the
+        authoritative inventory and current policy state, and requires the
+        version recorded when the plan was validated. Any failure, fault, or
+        malformed input is a sanitized denial.
+
+        Args:
+            tenant_id: The workflow's tenant (application-owned).
+            resource_id: The plan step's target.
+            expected_version: Inventory version recorded at planning time.
+
+        Returns:
+            The check result; ``allowed`` only if every check passed.
+        """
+        version: str | None = None
+        try:
+            if (
+                not is_identifier(tenant_id)
+                or not is_identifier(resource_id)
+                or type(expected_version) is not int
+                or expected_version < 0
+            ):
+                raise _Denied(Reason.MALFORMED_CONTEXT)
+            now = aware_now(self._clock)
+            policy = self._load_policy()
+            version = policy.version
+            target = _single_owned(
+                self._read(self._inventory.resolve, tenant_id, resource_id),
+                InventoryRecord,
+                lambda record: record.owner_tenant_id,
+                tenant_id,
+            )
+            if target.resource_id != resource_id:
+                raise _Denied(Reason.OWNERSHIP_CONFLICT)
+            self._check_target(target, policy, tenant_id, now)
+            if target.version != expected_version:
+                raise _Denied(Reason.VERSION_MISMATCH)
+            return PolicyTargetCheck(Reason.ALLOWED, target, version)
+        except _Denied as denied:
+            return PolicyTargetCheck(denied.reason, None, version)
+        except Exception:  # noqa: BLE001 - fail closed without detail.
+            return PolicyTargetCheck(Reason.POLICY_UNAVAILABLE, None, version)
+
+    def scope_policy_version(self) -> str | None:
+        """Current validated scope policy version, or ``None`` if unavailable."""
+        try:
+            return self._load_policy().version
+        except Exception:  # noqa: BLE001 - fail closed; callers treat None as drift.
+            return None
+
+    def check_recorded_approver(
+        self, tenant_id: str, workflow_id: str, approver_id: str
+    ) -> Reason:
+        """Re-establish a recorded approver's authority now (FR-05, S08).
+
+        A stored approval is evidence, never authority. Before an approval
+        counts, the approver must still be an active human principal of the
+        tenant, hold ``approval.decide`` through a role in that tenant with
+        no separation-of-duties conflict, and still be independent of the
+        workflow's submitter, triggerers, and plan editors.
+
+        Returns:
+            ``ALLOWED``, or the sanitized denial reason.
+        """
+        try:
+            if not all(
+                is_identifier(value) for value in (tenant_id, workflow_id, approver_id)
+            ):
+                raise _Denied(Reason.MALFORMED_CONTEXT)
+            now = aware_now(self._clock)
+            try:
+                record = self._principals.get(approver_id)
+            except Exception:  # noqa: BLE001 - fail closed on directory faults.
+                raise _Denied(Reason.AUTHORITY_SOURCE_UNAVAILABLE) from None
+            if (
+                not isinstance(record, PrincipalRecord)
+                or record.principal_id != approver_id
+                or record.active is not True
+                or record.tenant_id != tenant_id
+            ):
+                raise _Denied(Reason.UNVERIFIED_PRINCIPAL)
+            if record.kind != PrincipalKind.HUMAN.value:
+                raise _Denied(Reason.HUMAN_ONLY_OPERATION)
+            self._load_policy()
+            try:
+                raw = self._roles.roles_for(approver_id, tenant_id)
+            except Exception:  # noqa: BLE001 - fail closed on role source faults.
+                raise _Denied(Reason.AUTHORITY_SOURCE_UNAVAILABLE) from None
+            if not isinstance(raw, Sequence) or isinstance(raw, str):
+                raise _Denied(Reason.AUTHORITY_SOURCE_UNAVAILABLE)
+            if not raw:
+                raise _Denied(Reason.NO_ROLE_IN_TENANT)
+            held = _parse_held_roles(raw)
+            if not held <= HUMAN_ROLES:
+                raise _Denied(Reason.ROLE_KIND_MISMATCH)
+            if has_sod_conflict(held):
+                raise _Denied(Reason.SOD_CONFLICT)
+            if not any(
+                Operation.APPROVAL_DECIDE in PERMISSION_MATRIX[role] for role in held
+            ):
+                raise _Denied(Reason.PERMISSION_NOT_GRANTED)
+            self._independence(tenant_id, approver_id, workflow_id, now)
+            return Reason.ALLOWED
+        except _Denied as denied:
+            return denied.reason
+        except Exception:  # noqa: BLE001 - fail closed without detail.
+            return Reason.POLICY_UNAVAILABLE
+
     def _recheck_principal(self, principal: VerifiedPrincipal) -> None:
         try:
             record = self._principals.get(principal.principal_id)
@@ -653,7 +786,14 @@ class Authorizer:
         self, principal: VerifiedPrincipal, workflow_id: str, now: datetime
     ) -> None:
         """Deny approval authority to anyone who touched the workflow (FR-05)."""
-        tenant = principal.tenant_id
+        self._independence(
+            principal.tenant_id, principal.principal_id, workflow_id, now
+        )
+
+    def _independence(
+        self, tenant: str, principal_id: str, workflow_id: str, now: datetime
+    ) -> None:
+        """Independence of one principal from a workflow's participants."""
         records = self._read(self._participation.participation, tenant, workflow_id)
         if not isinstance(records, Sequence) or isinstance(records, str):
             raise _Denied(Reason.AUTHORITY_SOURCE_UNAVAILABLE)
@@ -699,7 +839,7 @@ class Authorizer:
                 )
             ):
                 raise _Denied(Reason.AUTHORITY_SOURCE_UNAVAILABLE)
-        if principal.principal_id in involved:
+        if principal_id in involved:
             raise _Denied(Reason.APPROVER_NOT_INDEPENDENT)
 
     @staticmethod

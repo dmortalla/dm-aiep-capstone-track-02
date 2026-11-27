@@ -329,7 +329,12 @@ def test_orchestrator_and_telemetry_imports_are_confined() -> None:
         if any(n.startswith("track2.orchestrator") for n in names):
             assert relative in {"composition.py", "orchestration_demo.py"}, relative
         if any(n.startswith("opentelemetry") for n in names):
-            assert relative in {"orchestrator.py", "composition.py"}, relative
+            assert relative in {
+                "orchestrator.py",
+                "composition.py",
+                "policy.py",
+                "approvals.py",
+            }, relative
         assert not any(
             n.startswith(("opentelemetry.sdk", "opentelemetry.exporter"))
             or "otlp" in n.lower()
@@ -886,7 +891,9 @@ def test_v1_database_migrates_to_v2_with_data_intact(tmp_path: Path) -> None:
     runtime = compose_orchestration_runtime(path)
     try:
         db = sqlite3.connect(path)
-        assert db.execute("SELECT version FROM schema_info").fetchone() == (2,)
+        assert db.execute("SELECT version FROM schema_info").fetchone() == (
+            sqlite_module.SCHEMA_VERSION,
+        )
         db.close()
         assert runtime.service.get(TENANT, workflow_id).state is WorkflowState.RECEIVED
         assert len(runtime.service.audit(TENANT, workflow_id)) == 1
@@ -922,7 +929,7 @@ def test_failed_migration_rolls_back_completely(
     sqlite_module.SqliteWorkflowStore(path)  # The real migration then succeeds.
 
 
-@pytest.mark.parametrize("version", [0, 3, 99])
+@pytest.mark.parametrize("version", [0, 4, 99])
 def test_unknown_schema_versions_fail_closed(tmp_path: Path, version: int) -> None:
     path = tmp_path / "wf.sqlite3"
     sqlite_module.SqliteWorkflowStore(path)
