@@ -1,0 +1,106 @@
+{
+  "template_version": "s09-flow-template-v1",
+  "status": "DESIGN TEMPLATE ONLY - NOT AN EXPORTED POWER AUTOMATE FLOW - NO LIVE RUN EXISTS",
+  "description": "Reviewed contract that a future HTTP-triggered Power Automate flow must implement (PA-04 artifact half). It contains no trigger URL, token, connection reference, tenant identifier, or personal data. The deterministic simulator implements this contract; live validation of a real flow is deferred to S10 (owner decisions B1 to B3).",
+  "flow_ids": [
+    "s09-clear-cache-v1",
+    "s09-restart-service-v1",
+    "s09-rollback-deployment-v1",
+    "s09-scale-service-v1"
+  ],
+  "trigger": {
+    "kind": "http_request",
+    "method": "POST",
+    "content_type": "application/json",
+    "required_headers": ["Idempotency-Key", "X-Track2-Flow-Token", "X-Track2-Timestamp"],
+    "request_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "callback_not_after",
+        "callback_token",
+        "correlation_id",
+        "dispatch_ref",
+        "flow_id",
+        "flow_version",
+        "mode",
+        "parameters",
+        "schema",
+        "target"
+      ],
+      "properties": {
+        "schema": {"type": "string", "enum": ["track2.pa-dispatch.v1"]},
+        "dispatch_ref": {"type": "string", "pattern": "^dispatch-[0-9a-f]{64}$"},
+        "flow_id": {"type": "string"},
+        "flow_version": {"type": "string"},
+        "action": {"type": "string"},
+        "target": {"type": "string"},
+        "parameters": {"type": "object"},
+        "correlation_id": {"type": "string"},
+        "callback_token": {"type": "string"},
+        "callback_not_after": {"type": "string"},
+        "mode": {"type": "string"}
+      }
+    },
+    "max_body_bytes": 4096
+  },
+  "steps": [
+    {
+      "id": "check_token",
+      "rule": "X-Track2-Flow-Token must equal the flow's configured token; otherwise respond 401 and do nothing."
+    },
+    {
+      "id": "check_envelope",
+      "rule": "The body must match request_schema exactly and dispatch_ref must equal the Idempotency-Key header; otherwise respond 400."
+    },
+    {
+      "id": "deduplicate",
+      "rule": "Look up dispatch_ref in a dedicated test-only ledger. Same content: respond 200 succeeded with duplicate=true. Different content: respond 409. A sequential lookup-then-create is NOT proof of concurrency-safe deduplication; the live flow is not presumed idempotent until a live contract run proves it."
+    },
+    {
+      "id": "act",
+      "rule": "Perform only the named catalog action on the named target, against a safe test target only."
+    },
+    {
+      "id": "respond",
+      "rule": "Respond with ack_schema: 200 with status succeeded or failed, or 202 with status accepted followed later by one or more callbacks."
+    }
+  ],
+  "ack_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["dispatch_ref", "schema", "status"],
+    "properties": {
+      "schema": {"type": "string", "enum": ["track2.pa-ack.v1"]},
+      "dispatch_ref": {"type": "string"},
+      "status": {"type": "string", "enum": ["accepted", "failed", "succeeded"]},
+      "provider_run_id": {"type": "string"},
+      "duplicate": {"type": "boolean"}
+    }
+  },
+  "callback": {
+    "method": "POST",
+    "path": "/v1/integrations/power-automate/callbacks",
+    "authentication": "An authenticated integration_callback service principal (identity provider configuration is S10/S14).",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["callback_token", "dispatch_ref", "nonce", "schema", "status", "timestamp"],
+      "properties": {
+        "schema": {"type": "string", "enum": ["track2.pa-callback.v1"]},
+        "dispatch_ref": {"type": "string"},
+        "status": {"type": "string", "enum": ["failed", "running", "succeeded"]},
+        "timestamp": {"type": "string"},
+        "nonce": {"type": "string"},
+        "callback_token": {"type": "string"},
+        "provider_run_id": {"type": "string"}
+      }
+    },
+    "rules": [
+      "Echo the callback_token received in the dispatch envelope.",
+      "Use a fresh random nonce for every callback.",
+      "Callbacks report status only; they cannot approve, reject, change a plan, or mark a workflow verified."
+    ]
+  }
+}

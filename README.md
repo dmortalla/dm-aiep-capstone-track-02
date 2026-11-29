@@ -187,3 +187,26 @@ Limits:
 - The MAC key is synthetic and in memory; live identity, inventory, and key management are S10 and S14. A database reopened with a different key fails closed.
 - The demo configures no telemetry exporter. Policy and approval spans and metrics are verified in the tests with in-memory exporters. The S04 to S06 instrumentation gap (R-08) is unchanged.
 - S08 is pending independent review and owner acceptance.
+
+## S09 Power Automate dispatch demonstration (candidate)
+
+DETERMINISTIC — SIMULATED POWER AUTOMATE — NOT A LIVE PROVIDER. All identities are SYNTHETIC local fixture principals. From the repository root, with the same environment:
+
+```powershell
+$env:PYTHONPATH = "src"
+.\.venv\Scripts\python.exe -m track2.dispatch_demo
+```
+
+This runs the real S07 orchestrator, the S08 policy stage and approval API, the S09 dispatcher and callback intake, the shared Power Automate action adapter over the simulated flow transport (its own durable ledger), and the S04 workflow service on SQLite (schema version 4), in fresh databases under `EVIDENCE/s09-demo-*/`. The approval MAC key and the simulated flow token are fresh synthetic values held only in memory. Sockets are blocked for the whole run. The 18 checks cover approved dispatch with one effect, dispatch replay, the ambiguous-timeout retry with the same key, multi-step ordering, expiry, target, tamper, and policy re-checks before dispatch, asynchronous acceptance with a status-only callback, forged, replayed, stale, wrong-role, wrong-tenant, and authority-carrying callbacks, a missing callback, fault modes, partial failure, interruption and recovery, the closed legacy S04 path, live-mode refusal with the canary absent, and the compensation key namespace. Three negative controls each break one protection (the authorization re-check, the idempotency key, the durable nonce) and show that the oracles detect it.
+
+Expect `overall=PASS (18/18 checks, 3/3 negative controls detected) UNAPPROVED_ACTIONS=0` and a `normalized_digest` that is identical across runs (`cb6ee043197285cdaa177380c88f18564ad461168214626723403929cc9b55e4` on the candidate). Results go to `EVIDENCE/s09-dispatch-demo.json`.
+
+Callback API (status only): `POST /v1/integrations/power-automate/callbacks`, only for the `integration_callback` service principal, with exactly `schema`, `dispatch_ref`, `status` (`running`, `succeeded`, `failed`), `timestamp`, `nonce`, `callback_token`, and optionally `provider_run_id`.
+
+Limits:
+
+- No live Power Automate transport, flow, live authorization, or E4 evidence exists. PA-04 remains Planned; `fixtures/power_automate/flow-definition-template-v1.json` is a design template, not an exported flow. Q-03 and the live decisions B1 to B3 are deferred; the live transport is S10.
+- Dispatch stops at `VERIFYING`; the adapter's report is not verification (S11). No compensation is dispatched (S11).
+- The simulated receiver proves safe replay against an idempotent receiver only. A real flow is not presumed idempotent.
+- A residual window remains between the final inventory and authority re-check and the external call.
+- S09 is pending independent review and owner acceptance.

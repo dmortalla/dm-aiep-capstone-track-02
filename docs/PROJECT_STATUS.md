@@ -96,6 +96,21 @@ S08 (policy, risk, and human approvals) is implemented as one candidate on basel
 
 Deferred: dispatch and its re-checks (S09); live identity, inventory, and key management (S10, S14); the compensation lifecycle (S11); exporters, the SCN-01 span tree, and the S04–S06 instrumentation gaps (S12, R-08); the approval UI (S13). No requirement is marked Verified.
 
+## S09 candidate update (2026-11-27)
+
+S09 (Power Automate integration) is implemented as one deterministic candidate on baseline `0c5a957208ad0f9390f4c7376095814f1953cbae` (the S08 commit), following the Step 129 plan and the owner decisions A1 to A4 (approved) and B1 to B3 (deferred). It is pending independent review.
+
+- **Dispatch (FR-06, PA-01, SEC-02 pre-dispatch slice).** A gated dispatcher re-verifies the S08 decision and approvals, expiry, the persisted plan, parameters, and every target before each external call, consumes the approval atomically with `APPROVED -> EXECUTING`, and dispatches each step with its own key through the Power Automate adapter. Retries, recovery, cancellation, and partial failure are durable and bounded. Dispatch stops at `VERIFYING`.
+- **Bypass closure (A2).** A dedicated `DISPATCH_ACTOR`; the S04 `SYSTEM_ACTOR` can no longer start dispatch of a governed workflow.
+- **Callbacks (PA-02, SEC-04 d, A3).** Authenticated `integration_callback` principal with the service-only `dispatch.status_report` operation, per-attempt token, freshness window, durable nonce, terminal token consumption; status only.
+- **Persistence (A1).** SQLite schema version 4 (`dispatch_steps`, `dispatch_records`, `callback_nonces`) with transactional migration from versions 1, 2, and 3.
+- **Simulator (PA-03, simulator half).** Shared adapter and contract over the simulated flow transport and a deterministic contract double; no HTTPS transport exists or is claimed.
+- **Tests and demonstration.** Full suite: 1575 passed, 0 failed, 0 skipped (117 in the three new S09 test files). `python -m track2.dispatch_demo`: 18/18 checks, 3/3 negative controls detected, identical normalized digest on two runs.
+- **Accepted-test adaptations (A4).** Exactly four files: the S03 expected matrix (and the callback identity's exact grant), the S07 and S08 OpenTelemetry import allowlists, and the S07 and S08 schema-version expectations.
+- **Q-03.** Still deferred (owner decision B1). No Microsoft tenant, licence, flow, live authorization, or E4 evidence exists. PA-04 remains Planned.
+
+Deferred: the live HTTPS transport and its run of the shared contract (S10, B2); the live flow, safe target, and E4 run (B1, B3, after S10); verification and compensation (S11); exporters and the R-08 gaps (S12); deployment and a public callback endpoint (S14). No requirement is marked Verified.
+
 ## Summary
 
 | Item | State |
@@ -127,7 +142,7 @@ Deferred: dispatch and its re-checks (S09); live identity, inventory, and key ma
 | S06 Tool harness and MCP security | In progress (candidate pending independent review) |
 | S07 Multi-agent orchestration | In progress (candidate pending independent review) |
 | S08 Policy and human approvals | In progress (candidate pending independent review) |
-| S09 Power Automate integration | Planned |
+| S09 Power Automate integration | In progress (deterministic candidate pending independent review) |
 | S10 GCP and Vertex AI live adapters | Planned |
 | S11 Verification, compensation, and recovery | Planned |
 | S12 Observability, evaluation, cost, and SLO | Planned |
@@ -165,7 +180,7 @@ Deferred: dispatch and its re-checks (S09); live identity, inventory, and key ma
 |---|---|---|
 | Q-01 | The course source reached the Builder as an owner-pasted screenshot and is transcribed in `docs/REQUIREMENTS.md` section 1. It is **not** independently source-verified, and the original PNG is not in the repository. Please supply the original PNG so it is preserved unmodified as authoritative source evidence (for example under `docs/source/`, outside the S01 write list), then the transcription is compared with it and any discrepancy is reported. | **Open** until the original evidence is in the repository and compared |
 | Q-02 | Numeric thresholds for evaluation and SLOs are not in the course source. Confirm they are set in S12 as project targets for owner approval. | Open, decided in S12 |
-| Q-03 | Is a Microsoft tenant with Power Automate (including the HTTP trigger) available for E4 evidence? If not, PA-04 is Not met and the release is a deterministic milestone only. | **Deferred to S09** (owner decision, 2026-11-11) |
+| Q-03 | Is a Microsoft tenant with Power Automate (including the HTTP trigger) available for E4 evidence? If not, PA-04 is Not met and the release is a deterministic milestone only. | **Still deferred** (owner decision B1 at S09 Step 130, 2026-11-27): the S09 deterministic candidate needs no tenant; live work waits for S10 and this decision |
 | Q-04 | Should any action class ever be pre-approved by policy? | **Decided "No" for S08 (owner decision H1(a), 2026-11-26).** Strict HITL stays: no action class is pre-approved, compensation included; enforced by the rules validator and a property test. Any future change needs the owner's decision and a superseding ADR. |
 | Q-05 | Proposed technology choices are not owner-approved implementation choices: SQLite for the local store, Cloud SQL for PostgreSQL with pgvector, Terraform, an HTTP API framework, Secret Manager, **Cloud Run, Artifact Registry, and Cloud Trace / Monitoring / Logging**. Each is confirmed or replaced in S02, S04, S05, S10, or S14. Please confirm that approach, or approve specific choices now. | Open |
 | Q-06 | Which authoritative system of record supplies the live tenant resource inventory (ARCHITECTURE.md section 4.2)? No provider implementation is assumed. | Open, decided before S10 (no live dispatch without a validated source) |

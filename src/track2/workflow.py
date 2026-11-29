@@ -28,8 +28,16 @@ Who may apply which lifecycle event is explicit:
   that record and its audit event. Humans still cannot apply approval events
   directly (S04).
 
-The policy and approval actors are usable only through their dedicated
-service methods, never through ``apply_event`` or ``escalate``. Agents, LLM
+* The S09 dispatch actor (``DISPATCH_ACTOR``, exactly one identity) applies
+  only ``DISPATCH_STARTED``, ``DISPATCH_COMPLETED``, ``DISPATCH_FAILED``, and
+  ``ESCALATE``, through ``dispatch_transition`` only, after the S09 dispatch
+  gate re-verified the S08 decision and approvals. ``DISPATCH_STARTED`` is
+  accepted from it only for a workflow whose current plan has an
+  ``approval_required`` decision, and the S04 ``SYSTEM_ACTOR`` can never start
+  dispatch of a workflow that has any policy decision (governed workflows).
+
+The policy, approval, and dispatch actors are usable only through their
+dedicated service methods, never through ``apply_event`` or ``escalate``. Agents, LLM
 output, tools, callbacks, and adapter responses have no path to change
 workflow state; agent output is application-validated data only.
 """
@@ -173,6 +181,7 @@ class ActorKind(StrEnum):
     ORCHESTRATOR = "orchestrator"
     POLICY = "policy"
     APPROVAL = "approval"
+    DISPATCH = "dispatch"
 
 
 _DISPATCH_EVENTS = frozenset(
@@ -215,6 +224,7 @@ EVENT_PERMISSIONS: Mapping[ActorKind, frozenset[WorkflowEvent]] = MappingProxyTy
                 WorkflowEvent.ESCALATE,
             }
         ),
+        ActorKind.DISPATCH: _DISPATCH_EVENTS | {WorkflowEvent.ESCALATE},
     }
 )
 """Which actor kinds may apply which events. Fixture events also need the
@@ -241,7 +251,10 @@ POLICY_ACTOR = Actor(ActorKind.POLICY, "policy-engine")
 APPROVAL_ACTOR = Actor(ActorKind.APPROVAL, "approval-service")
 """The single S08 approval actor (H2): approval-state events only, applied
 only after a verified human decision. It holds no human authority itself."""
-_DEDICATED_KINDS = frozenset({ActorKind.POLICY, ActorKind.APPROVAL})
+DISPATCH_ACTOR = Actor(ActorKind.DISPATCH, "dispatch-service")
+"""The single S09 dispatch actor (A2): dispatch events and escalation only,
+applied only through ``dispatch_transition`` after the dispatch gate."""
+_DEDICATED_KINDS = frozenset({ActorKind.POLICY, ActorKind.APPROVAL, ActorKind.DISPATCH})
 
 
 class AuditEventType(StrEnum):
@@ -260,6 +273,13 @@ class AuditEventType(StrEnum):
     POLICY_DECISION_RECORDED = "policy_decision_recorded"
     APPROVAL_RECORDED = "approval_recorded"
     APPROVAL_REFUSED = "approval_refused"
+    # S09 dispatch and callbacks.
+    DISPATCH_AUTHORIZED = "dispatch_authorized"
+    DISPATCH_REFUSED = "dispatch_refused"
+    DISPATCH_STEP_COMPLETED = "dispatch_step_completed"
+    DISPATCH_LATE_RESULT = "dispatch_late_result"
+    CALLBACK_ACCEPTED = "callback_accepted"
+    CALLBACK_REFUSED = "callback_refused"
 
 
 class AuditReason(StrEnum):
@@ -312,6 +332,30 @@ class AuditReason(StrEnum):
     APPROVER_NOT_INDEPENDENT = "approver_not_independent"
     HUMAN_ONLY_OPERATION = "human_only_operation"
     APPROVAL_UNAUTHORIZED = "approval_unauthorized"
+    # S09 dispatch.
+    DISPATCH_UNGOVERNED = "dispatch_ungoverned"
+    DISPATCH_PLAN_INVALID = "dispatch_plan_invalid"
+    DISPATCH_CATALOG_CHANGED = "dispatch_catalog_changed"
+    DISPATCH_TARGET_REJECTED = "dispatch_target_rejected"
+    DISPATCH_COMPENSATION_NOT_SUPPORTED = "dispatch_compensation_not_supported"
+    DISPATCH_AUTHORIZATION_INVALID = "dispatch_authorization_invalid"
+    DISPATCH_INTEGRITY_UNAVAILABLE = "dispatch_integrity_unavailable"
+    DISPATCH_CANCELLED = "dispatch_cancelled"
+    FLOW_NOT_ALLOWLISTED = "flow_not_allowlisted"
+    FLOW_CONFIG_UNAVAILABLE = "flow_config_unavailable"
+    FLOW_AUTH_FAILED = "flow_auth_failed"
+    PROVIDER_REJECTED = "provider_rejected"
+    PROVIDER_CONFLICT = "provider_conflict"
+    PROVIDER_REDIRECT_REFUSED = "provider_redirect_refused"
+    PROVIDER_RESPONSE_INVALID = "provider_response_invalid"
+    PROVIDER_REPORTED_FAILURE = "provider_reported_failure"
+    # S09 callbacks.
+    CALLBACK_TIMEOUT = "callback_timeout"
+    CALLBACK_SCHEMA_INVALID = "callback_schema_invalid"
+    CALLBACK_STALE = "callback_stale"
+    CALLBACK_REPLAYED = "callback_replayed"
+    CALLBACK_TOKEN_INVALID = "callback_token_invalid"
+    CALLBACK_NOT_AWAITING = "callback_not_awaiting"
 
 
 AGENT_FAILURE_REASONS = frozenset(
@@ -1814,6 +1858,8 @@ class WorkflowService:
         target = next_state(current.state, event)
         if target is None:
             raise InvalidTransition()
+        if event in _DISPATCH_EVENTS:
+            self._check_dispatch_governance(tx, current, actor, event)
         if not tx.compare_and_set(
             current.tenant_id,
             current.workflow_id,
@@ -1839,6 +1885,75 @@ class WorkflowService:
         )
         row = tx.workflow(current.tenant_id, current.workflow_id)
         return snapshot_from_row(row)
+
+    def _check_dispatch_governance(
+        self,
+        tx: WorkflowTransaction,
+        current: WorkflowSnapshot,
+        actor: Actor,
+        event: WorkflowEvent,
+    ) -> None:
+        """Keep fixture dispatch separate and require durable S09 transition facts."""
+        tenant, workflow = current.tenant_id, current.workflow_id
+        if actor.kind is not ActorKind.DISPATCH:
+            if tx.policy_decisions_for(tenant, workflow):
+                raise EventNotPermitted()
+            return
+
+        if event is WorkflowEvent.DISPATCH_STARTED:
+            decisions = self._decisions(
+                tenant, workflow, tx.policy_decisions_for(tenant, workflow)
+            )
+            decision = self._decision_for(current, decisions)
+            if (
+                decision is None
+                or decision.plan_kind is not PlanKind.ACTION
+                or decision.outcome is not PolicyOutcome.APPROVAL_REQUIRED
+            ):
+                raise EventNotPermitted()
+            steps = tx.dispatch_steps_for(tenant, workflow)
+            records = [
+                row
+                for row in tx.dispatch_records_for(tenant, workflow)
+                if row.kind == "authorized"
+            ]
+            if (
+                len(steps) != len(decision.steps)
+                or not steps
+                or any(
+                    row.decision_id != decision.decision_id
+                    or row.status != "pending"
+                    or row.attempts != 0
+                    for row in steps
+                )
+                or len(records) != 1
+                or not records[0].binding_json
+                or not records[0].record_mac
+            ):
+                raise EventNotPermitted()
+        elif event is WorkflowEvent.DISPATCH_COMPLETED:
+            steps = tx.dispatch_steps_for(tenant, workflow)
+            if not steps or any(row.status != "completed" for row in steps):
+                raise EventNotPermitted()
+
+    def dispatch_transition(
+        self,
+        tx: WorkflowTransaction,
+        current: WorkflowSnapshot,
+        event: WorkflowEvent,
+        *,
+        now: str,
+        reason: AuditReason | None = None,
+    ) -> WorkflowSnapshot:
+        """Apply one dispatch event as ``DISPATCH_ACTOR`` (S09 dispatcher only).
+
+        Raises:
+            EventNotPermitted, InvalidTransition, VersionConflict: Nothing is
+                written; the caller's transaction rolls back.
+        """
+        return self._transition(
+            tx, current, DISPATCH_ACTOR, event, now=now, reason=reason
+        )
 
     def record_audit(
         self,
@@ -2627,6 +2742,7 @@ class WorkflowService:
             and (actor.kind not in _DEDICATED_KINDS or dedicated is True)
             and (actor.kind is not ActorKind.POLICY or actor == POLICY_ACTOR)
             and (actor.kind is not ActorKind.APPROVAL or actor == APPROVAL_ACTOR)
+            and (actor.kind is not ActorKind.DISPATCH or actor == DISPATCH_ACTOR)
             and event in EVENT_PERMISSIONS[actor.kind]
         )
 

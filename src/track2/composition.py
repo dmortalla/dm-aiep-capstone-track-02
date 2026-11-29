@@ -10,6 +10,7 @@ from pathlib import Path
 from opentelemetry.metrics import Meter
 from opentelemetry.trace import Tracer
 
+from track2.action_dispatch import ApprovedDispatcher, CallbackIntake
 from track2.adapters.action_simulator import SimulatedOutcome, SqliteActionSimulator
 from track2.adapters.deterministic import EnvironmentSecrets, FixtureModel
 from track2.adapters.fixture_lifecycle import DeterministicLifecycleFixture
@@ -49,6 +50,10 @@ from track2.adapters.knowledge_index import (
     cosine,
     tokens,
 )
+from track2.adapters.power_automate_simulator import (
+    FlowFault,
+    SimulatedFlowTransport,
+)
 from track2.adapters.sqlite_store import SqliteWorkflowStore
 from track2.agents.base import override_budgets
 from track2.api import ApiApp
@@ -78,6 +83,12 @@ from track2.ports import (
     SecretsPort,
     WorkflowParticipationSource,
     WorkflowReader,
+)
+from track2.power_automate import (
+    FLOW_ALLOWLIST,
+    SIMULATED_FLOW_TOKEN,
+    FlowAllowlist,
+    PowerAutomateActionAdapter,
 )
 from track2.rag import DEFAULT_CORPUS, IngestReport, KnowledgeService, load_corpus
 from track2.tool_harness import (
@@ -852,4 +863,143 @@ def compose_policy_runtime(
         inventory,
         scope,
         participation,
+    )
+
+
+# --- S09 Power Automate dispatch runtime (deterministic) ---------------------------
+
+
+@dataclass(frozen=True)
+class DispatchRuntime:
+    """The S08 policy runtime plus the S09 dispatcher, adapter, and callbacks.
+
+    DETERMINISTIC — SIMULATED POWER AUTOMATE — NOT A LIVE PROVIDER.
+    """
+
+    policy_runtime: PolicyRuntime
+    dispatcher: ApprovedDispatcher
+    callbacks: CallbackIntake
+    adapter: PowerAutomateActionAdapter
+    transport: SimulatedFlowTransport
+    secrets: SecretsPort
+
+    @property
+    def security(self) -> SecurityRuntime:
+        """The S03 security core (API, operations, authorizer)."""
+        return self.policy_runtime.security
+
+    @property
+    def service(self) -> WorkflowService:
+        """The S04 workflow service."""
+        return self.policy_runtime.service
+
+    def close(self) -> None:
+        """Release model and tool worker pools."""
+        self.policy_runtime.close()
+
+
+def synthetic_dispatch_secrets(marker: str = "") -> SecretsPort:
+    """Fresh SYNTHETIC approval MAC key and simulated flow token, memory only.
+
+    Reuse the returned port to reopen the same database (restart); a
+    different or missing key fails closed. ``marker`` is a non-secret canary
+    embedded in both values so leak checks can search for it.
+    """
+    prefix = f"synthetic-s09-{marker}-" if marker else "synthetic-s09-"
+    return EnvironmentSecrets(
+        {
+            APPROVAL_MAC_KEY: prefix + secret_tokens.token_urlsafe(32),
+            SIMULATED_FLOW_TOKEN: prefix + secret_tokens.token_urlsafe(24),
+        }
+    )
+
+
+def compose_dispatch_runtime(
+    database: Path,
+    ledger: Path,
+    *,
+    mode: Mode = Mode.DETERMINISTIC,
+    scenarios: Path = S08_SCENARIOS,
+    secrets: SecretsPort | None = None,
+    faults: Iterable[FlowFault | str] = (),
+    retry: RetryPolicy | None = None,
+    clock: Clock | None = None,
+    checkpoint: Callable[[str], None] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    token_factory: Callable[[], str] | None = None,
+    tracer: Tracer | None = None,
+    meter: Meter | None = None,
+    allowlist: FlowAllowlist | None = None,
+) -> DispatchRuntime:
+    """Wire the deterministic S09 dispatch runtime over the S08 runtime.
+
+    DETERMINISTIC — SIMULATED POWER AUTOMATE — NOT A LIVE PROVIDER. The
+    action adapter is the shared Power Automate adapter over the simulated
+    flow transport (its own durable ledger). No live transport exists in S09
+    (owner decision B2: S10); live mode is refused. The approval MAC key and
+    the simulated flow token come only from ``secrets`` (a fresh synthetic
+    port by default). The dispatcher re-verifies S08 decisions and approvals
+    through ``ApprovalService.verify_stored``, re-checks targets through the
+    S03 authorizer, and signs its authorization record with the S08 signer.
+
+    Raises:
+        ValueError: If live mode is requested or the MAC key is unusable.
+    """
+    if mode is not Mode.DETERMINISTIC:
+        raise ValueError("Live mode is not implemented")
+    port = secrets if secrets is not None else synthetic_dispatch_secrets()
+    policy_runtime = compose_policy_runtime(
+        database,
+        mode=mode,
+        scenarios=scenarios,
+        secrets=port,
+        tracer=tracer,
+        meter=meter,
+        clock=clock,
+    )
+    flows = allowlist if allowlist is not None else FlowAllowlist()
+    configured = port.get(SIMULATED_FLOW_TOKEN)
+    expected = (
+        {binding.flow_id: configured for binding in FLOW_ALLOWLIST.values()}
+        if isinstance(configured, str)
+        else {}
+    )
+    transport = SimulatedFlowTransport(ledger, expected, faults)
+    service = policy_runtime.service
+    adapter = PowerAutomateActionAdapter(
+        transport, port, now=service.now, allowlist=flows, mode=mode.value
+    )
+    authorizer = policy_runtime.security.authorizer
+
+    def check_target(
+        tenant: str, target: str, version: int, target_type: str
+    ) -> str | None:
+        check = authorizer.check_policy_target(tenant, target, expected_version=version)
+        if not check.allowed or check.record is None:
+            return check.reason.value
+        if check.record.resource_type != target_type:
+            return "target_action_mismatch"
+        return None
+
+    signer = policy_runtime.signer
+    dispatcher = ApprovedDispatcher(
+        service,
+        adapter,
+        verify_stored=policy_runtime.approvals.verify_stored,
+        check_target=check_target,
+        mac=signer.mac,
+        verify_mac=signer.verify,
+        allowlist=flows,
+        mode=mode,
+        policy=retry,
+        sleep=sleep if sleep is not None else (lambda seconds: None),
+        checkpoint=checkpoint,
+        token_factory=token_factory,
+        tracer=tracer,
+        meter=meter,
+    )
+    callbacks = CallbackIntake(service, mode=mode, tracer=tracer, meter=meter)
+    policy_runtime.security.operations.bind_dispatch_status(callbacks.report)
+    return DispatchRuntime(
+        policy_runtime, dispatcher, callbacks, adapter, transport, port
     )

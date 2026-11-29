@@ -80,7 +80,7 @@ EXPECTED_MATRIX: dict[Role, frozenset[Operation]] = {
     Role.SIGNAL_SOURCE: frozenset({V.SIGNAL_SUBMIT}),
     Role.WORKFLOW_WORKER: frozenset({V.WORKFLOW_READ, V.TARGET_CHECK}),
     Role.AGENT_RUNTIME: frozenset(),
-    Role.INTEGRATION_CALLBACK: frozenset(),
+    Role.INTEGRATION_CALLBACK: frozenset({V.DISPATCH_STATUS_REPORT}),
 }
 """The reviewed permission matrix; the code matrix must equal it exactly."""
 
@@ -95,6 +95,7 @@ RESOURCE_FOR: dict[Operation, ResourceRef | None] = {
     V.ROLE_ASSIGN: ResourceRef(ResourceType.PRINCIPAL, "vera"),
     V.AUDIT_READ_TENANT: None,
     V.LIVE_AUTHORIZATION_MANAGE: None,
+    V.DISPATCH_STATUS_REPORT: None,
 }
 
 
@@ -1002,6 +1003,9 @@ def test_agent_and_integration_identities_hold_no_authority(
     rt: SecurityRuntime, handle: str
 ) -> None:
     principal = login(rt, handle)
+    # S09 (owner decision A3): the callback identity holds exactly the
+    # service-only status-report operation and nothing else.
+    granted = {V.DISPATCH_STATUS_REPORT} if handle == "svc-callback-a" else set()
     for operation in Operation:
         decision = ask(
             rt.authorizer,
@@ -1010,7 +1014,8 @@ def test_agent_and_integration_identities_hold_no_authority(
             RESOURCE_FOR[operation],
             requested_role="operator" if operation is V.ROLE_ASSIGN else None,
         )
-        assert decision.effect is Effect.DENY, operation
+        expected = Effect.ALLOW if operation in granted else Effect.DENY
+        assert decision.effect is expected, operation
 
 
 def test_agent_cannot_self_authorize_or_create_roles(rt: SecurityRuntime) -> None:

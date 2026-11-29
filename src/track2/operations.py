@@ -53,6 +53,8 @@ _NO_DURABLE_REFUSAL = frozenset(
 """Denials that must not touch the workflow (it may not be the caller's)."""
 
 DecisionSink = Callable[[AuthorizationDecision], None]
+DispatchStatusHandler = Callable[[str, str, Mapping[str, object]], dict[str, object]]
+"""(tenant, callback principal, body) -> sanitized acknowledgement (S09)."""
 
 
 class AccessDenied(Exception):
@@ -136,6 +138,38 @@ class SecureOperations:
         self._workflow_service = workflow_service
         self._knowledge = knowledge
         self._approvals = approvals
+        self._dispatch_status: DispatchStatusHandler | None = None
+
+    def bind_dispatch_status(self, handler: DispatchStatusHandler) -> None:
+        """Attach the S09 callback intake (composition root only, once).
+
+        Raises:
+            ValueError: If a handler is already bound.
+        """
+        if self._dispatch_status is not None:
+            raise ValueError("Dispatch status handler already bound")
+        self._dispatch_status = handler
+
+    def report_dispatch_status(
+        self, principal: VerifiedPrincipal, body: Mapping[str, object]
+    ) -> dict[str, object]:
+        """Accept one status-only Power Automate callback (PA-02, S09).
+
+        The S03 authorizer runs first (``dispatch.status_report``, held only by
+        the ``integration_callback`` service role). The tenant comes only from
+        the verified principal; the body can report status and nothing else.
+
+        Raises:
+            AccessDenied: Authorization denied.
+            CallbackRefused: The callback was refused (sanitized reason).
+            OperationUnavailable: No intake composed, or the store failed.
+        """
+        evaluation = self._require(principal, Operation.DISPATCH_STATUS_REPORT)
+        tenant = self._tenant(evaluation)
+        handler = self._dispatch_status
+        if handler is None:
+            raise OperationUnavailable("Dispatch callbacks unavailable")
+        return self._stored(lambda: handler(tenant, principal.principal_id, body))
 
     def read_workflow(
         self, principal: VerifiedPrincipal, workflow_id: str

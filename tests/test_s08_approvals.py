@@ -1007,10 +1007,12 @@ def _objects(path: Path) -> set[str]:
 
 
 def test_apr19_fresh_database_is_v3(tmp_path: Path) -> None:
+    # S09 schema progression: a fresh database is now version 4; the
+    # version-3 objects must still all be present.
     path = tmp_path / "new.sqlite3"
     sqlite_module.SqliteWorkflowStore(path)
     db = sqlite3.connect(path)
-    assert db.execute("SELECT version FROM schema_info").fetchone() == (3,)
+    assert db.execute("SELECT version FROM schema_info").fetchone() == (4,)
     db.close()
     assert set(sqlite_module._SCHEMA_V3_OBJECTS) <= _objects(path)
 
@@ -1043,7 +1045,7 @@ def test_apr19_v2_migrates_to_v3_with_data_intact(tmp_path: Path) -> None:
     runtime = compose_policy_runtime(path, secrets=secrets)
     try:
         db = sqlite3.connect(path)
-        assert db.execute("SELECT version FROM schema_info").fetchone() == (3,)
+        assert db.execute("SELECT version FROM schema_info").fetchone() == (4,)
         assert db.execute("SELECT count(*) FROM audit_events").fetchone() == before
         db.close()
         assert state(runtime, workflow_id) is WorkflowState.PLANNED
@@ -1098,10 +1100,10 @@ def test_apr19_v3_missing_objects_and_future_versions_fail_closed(
     db.close()
     with pytest.raises(StoreCorrupted):
         sqlite_module.SqliteWorkflowStore(path)
-    future = tmp_path / "v4.sqlite3"
+    future = tmp_path / "v5.sqlite3"
     sqlite_module.SqliteWorkflowStore(future)
     db = sqlite3.connect(future)
-    db.execute("UPDATE schema_info SET version = 4")
+    db.execute("UPDATE schema_info SET version = 5")
     db.commit()
     db.close()
     with pytest.raises(StoreCorrupted):

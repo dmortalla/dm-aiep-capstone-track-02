@@ -334,6 +334,8 @@ def test_orchestrator_and_telemetry_imports_are_confined() -> None:
                 "composition.py",
                 "policy.py",
                 "approvals.py",
+                "action_dispatch.py",
+                "power_automate.py",
             }, relative
         assert not any(
             n.startswith(("opentelemetry.sdk", "opentelemetry.exporter"))
@@ -929,7 +931,7 @@ def test_failed_migration_rolls_back_completely(
     sqlite_module.SqliteWorkflowStore(path)  # The real migration then succeeds.
 
 
-@pytest.mark.parametrize("version", [0, 4, 99])
+@pytest.mark.parametrize("version", [0, 5, 99])
 def test_unknown_schema_versions_fail_closed(tmp_path: Path, version: int) -> None:
     path = tmp_path / "wf.sqlite3"
     sqlite_module.SqliteWorkflowStore(path)

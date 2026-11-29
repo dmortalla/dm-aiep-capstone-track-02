@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from threading import Lock
 from wsgiref.types import StartResponse, WSGIEnvironment
 
+from track2.action_dispatch import CallbackRefused
 from track2.approvals import ApprovalRequestInvalid
 from track2.audit import AuthorizationAuditLog
 from track2.authorization import Reason
@@ -251,6 +252,12 @@ class ApiApp:
             return 400, {"error": "invalid_query"}
         except ApprovalRefused as refused:
             return 409, {"error": "approval_refused", "reason": refused.reason.value}
+        except CallbackRefused as refused:
+            if refused.status == 404:
+                return 404, {"error": "not_found"}
+            if refused.status == 400:
+                return 400, {"error": "invalid_callback"}
+            return 409, {"error": "callback_refused", "reason": refused.reason.value}
         except WorkflowError as error:
             status, code = _WORKFLOW_ERRORS.get(type(error), (400, "invalid_request"))
             return status, {"error": code}
@@ -268,6 +275,10 @@ class ApiApp:
             "/v1/signals": ("POST", self._mutation(environ, path, self._submit_signal)),
             "/v1/workflow-audit": ("GET", self._tenant_workflow_audit),
             "/v1/knowledge/context": ("POST", self._knowledge_context),
+            "/v1/integrations/power-automate/callbacks": (
+                "POST",
+                self._dispatch_status,
+            ),
         }
         sub = _WORKFLOW_SUBPATH.fullmatch(path)
         match = _WORKFLOW_PATH.fullmatch(path)
@@ -385,6 +396,25 @@ class ApiApp:
             raise _Reject(400, "malformed_identifier")
         authority = self._operations.check_approval_authority(principal, workflow_id)
         return 200, {"workflow_id": authority.workflow_id, "eligible": True}
+
+    def _dispatch_status(
+        self, principal: VerifiedPrincipal, body: _Body | None
+    ) -> _Response:
+        """S09 status-only Power Automate callback (PA-02)."""
+        fields = _require_fields(
+            body,
+            {
+                "schema",
+                "dispatch_ref",
+                "status",
+                "timestamp",
+                "nonce",
+                "callback_token",
+            },
+            {"provider_run_id"},
+        )
+        result = self._operations.report_dispatch_status(principal, fields)
+        return 202, result
 
     def _read_audit(
         self, principal: VerifiedPrincipal, body: _Body | None

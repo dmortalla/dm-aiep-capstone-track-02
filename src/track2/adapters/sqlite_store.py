@@ -23,6 +23,11 @@ Design (S04, owner-approved SQLite for local durability):
   database at its previous version; existing rows are never rewritten. Any
   other version, or a database missing an object its version requires,
   fails closed.
+* Schema version 4 (S09) adds ``dispatch_steps`` (binding columns immutable,
+  never deleted, bound to an ``approval_required`` decision of the same
+  tenant), the append-only ``dispatch_records``, and the append-only,
+  tenant-scoped ``callback_nonces``. Versions 1, 2, and 3 migrate to 4 in one
+  exclusive transaction each, with the same rollback guarantee.
 """
 
 import sqlite3
@@ -34,7 +39,10 @@ from track2.ports import (
     AgentStepRow,
     ApprovalRow,
     AuditEventRow,
+    CallbackNonceRow,
     DispatchIntentRow,
+    DispatchRecordRow,
+    DispatchStepRow,
     IdempotencyRow,
     PolicyDecisionRow,
     StoreCorrupted,
@@ -43,7 +51,7 @@ from track2.ports import (
     WorkflowTransaction,
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 BUSY_TIMEOUT_MS = 5000
 MAX_AGENT_OUTPUT_BYTES = 8192
 MAX_STEPS_JSON_BYTES = 4096
@@ -227,6 +235,173 @@ _MIGRATION_V2_TO_V3 = (
 )
 """Applied in one exclusive transaction to a version-2 database (S08)."""
 
+_SCHEMA_V4_OBJECTS = (
+    "dispatch_steps",
+    "dispatch_steps_by_workflow",
+    "dispatch_steps_no_delete",
+    "dispatch_steps_binding_immutable",
+    "dispatch_steps_owned_decision",
+    "dispatch_records",
+    "dispatch_records_by_workflow",
+    "dispatch_records_no_update",
+    "dispatch_records_no_delete",
+    "dispatch_records_owned_workflow",
+    "callback_nonces",
+    "callback_nonces_no_update",
+    "callback_nonces_no_delete",
+    "callback_nonces_bound_step",
+)
+
+_DISPATCH_DDL = f"""
+CREATE TABLE IF NOT EXISTS dispatch_steps (
+    dispatch_key TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    workflow_id TEXT NOT NULL,
+    plan_kind TEXT NOT NULL CHECK (plan_kind IN ('action', 'compensation')),
+    plan_hash TEXT NOT NULL,
+    decision_id TEXT NOT NULL,
+    step_id TEXT NOT NULL,
+    step_index INTEGER NOT NULL CHECK (step_index BETWEEN 1 AND 5),
+    action TEXT NOT NULL,
+    target TEXT NOT NULL,
+    target_version INTEGER NOT NULL CHECK (target_version >= 0),
+    parameters_sha256 TEXT NOT NULL,
+    flow_id TEXT NOT NULL,
+    flow_version TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN (
+        'pending', 'in_flight', 'awaiting_callback', 'completed', 'failed')),
+    attempts INTEGER NOT NULL CHECK (attempts >= 0),
+    last_error TEXT,
+    provider_ref TEXT,
+    callback_token_sha256 TEXT,
+    callback_deadline TEXT,
+    mode TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (tenant_id, workflow_id, plan_kind, step_id),
+    UNIQUE (tenant_id, workflow_id, plan_kind, step_index)
+);
+CREATE INDEX IF NOT EXISTS dispatch_steps_by_workflow
+    ON dispatch_steps (tenant_id, workflow_id, step_index);
+CREATE TRIGGER IF NOT EXISTS dispatch_steps_no_delete
+BEFORE DELETE ON dispatch_steps
+BEGIN
+    SELECT RAISE(ABORT, 'dispatch steps are never deleted');
+END;
+CREATE TRIGGER IF NOT EXISTS dispatch_steps_binding_immutable
+BEFORE UPDATE ON dispatch_steps
+WHEN NEW.dispatch_key IS NOT OLD.dispatch_key
+    OR NEW.tenant_id IS NOT OLD.tenant_id
+    OR NEW.workflow_id IS NOT OLD.workflow_id
+    OR NEW.plan_kind IS NOT OLD.plan_kind
+    OR NEW.plan_hash IS NOT OLD.plan_hash
+    OR NEW.decision_id IS NOT OLD.decision_id
+    OR NEW.step_id IS NOT OLD.step_id
+    OR NEW.step_index IS NOT OLD.step_index
+    OR NEW.action IS NOT OLD.action
+    OR NEW.target IS NOT OLD.target
+    OR NEW.target_version IS NOT OLD.target_version
+    OR NEW.parameters_sha256 IS NOT OLD.parameters_sha256
+    OR NEW.flow_id IS NOT OLD.flow_id
+    OR NEW.flow_version IS NOT OLD.flow_version
+    OR NEW.mode IS NOT OLD.mode
+    OR NEW.created_at IS NOT OLD.created_at
+    OR NEW.attempts < OLD.attempts
+BEGIN
+    SELECT RAISE(ABORT, 'dispatch step binding is immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS dispatch_steps_owned_decision
+BEFORE INSERT ON dispatch_steps
+WHEN NOT EXISTS (
+    SELECT 1 FROM policy_decisions d
+    WHERE d.decision_id = NEW.decision_id
+    AND d.tenant_id = NEW.tenant_id
+    AND d.workflow_id = NEW.workflow_id
+    AND d.plan_kind = NEW.plan_kind
+    AND d.plan_hash = NEW.plan_hash
+    AND d.outcome = 'approval_required'
+)
+BEGIN
+    SELECT RAISE(ABORT, 'dispatch step not bound to a tenant decision');
+END;
+CREATE TABLE IF NOT EXISTS dispatch_records (
+    record_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id TEXT NOT NULL,
+    workflow_id TEXT NOT NULL,
+    dispatch_key TEXT,
+    kind TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    reason TEXT,
+    attempt INTEGER NOT NULL CHECK (attempt >= 0),
+    provider_ref TEXT,
+    binding_json TEXT
+        CHECK (binding_json IS NULL
+            OR length(CAST(binding_json AS BLOB)) <= {MAX_STEPS_JSON_BYTES}),
+    record_mac TEXT,
+    mode TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS dispatch_records_by_workflow
+    ON dispatch_records (tenant_id, workflow_id, record_seq);
+CREATE TRIGGER IF NOT EXISTS dispatch_records_no_update
+BEFORE UPDATE ON dispatch_records
+BEGIN
+    SELECT RAISE(ABORT, 'dispatch records are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS dispatch_records_no_delete
+BEFORE DELETE ON dispatch_records
+BEGIN
+    SELECT RAISE(ABORT, 'dispatch records are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS dispatch_records_owned_workflow
+BEFORE INSERT ON dispatch_records
+WHEN NOT EXISTS (
+    SELECT 1 FROM workflows
+    WHERE workflows.workflow_id = NEW.workflow_id
+    AND workflows.tenant_id = NEW.tenant_id
+)
+OR (NEW.dispatch_key IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM dispatch_steps s
+    WHERE s.dispatch_key = NEW.dispatch_key
+    AND s.tenant_id = NEW.tenant_id
+    AND s.workflow_id = NEW.workflow_id
+))
+BEGIN
+    SELECT RAISE(ABORT, 'dispatch record not bound to a tenant workflow or step');
+END;
+CREATE TABLE IF NOT EXISTS callback_nonces (
+    tenant_id TEXT NOT NULL,
+    nonce TEXT NOT NULL,
+    dispatch_key TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, nonce)
+);
+CREATE TRIGGER IF NOT EXISTS callback_nonces_no_update
+BEFORE UPDATE ON callback_nonces
+BEGIN
+    SELECT RAISE(ABORT, 'callback nonces are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS callback_nonces_no_delete
+BEFORE DELETE ON callback_nonces
+BEGIN
+    SELECT RAISE(ABORT, 'callback nonces are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS callback_nonces_bound_step
+BEFORE INSERT ON callback_nonces
+WHEN NOT EXISTS (
+    SELECT 1 FROM dispatch_steps s
+    WHERE s.dispatch_key = NEW.dispatch_key AND s.tenant_id = NEW.tenant_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'callback nonce not bound to a tenant dispatch step');
+END;
+"""
+
+_MIGRATION_V3_TO_V4 = (
+    _DISPATCH_DDL + "UPDATE schema_info SET version = 4 WHERE version = 3;\n"
+)
+"""Applied in one exclusive transaction to a version-3 database (S09)."""
+
 _DECISION_COLUMNS = (
     "decision_id, tenant_id, workflow_id, plan_kind, plan_hash, plan_version, "
     "outcome, reason, scope_policy_version, decision_policy_version, "
@@ -353,6 +528,16 @@ _AUDIT_COLUMNS = (
     "sequence, tenant_id, workflow_id, event_type, actor_kind, actor_id, "
     "from_state, to_state, workflow_event, version, reason, correlation_id, "
     "mode, recorded_at"
+)
+_STEP_COLUMNS = (
+    "dispatch_key, tenant_id, workflow_id, plan_kind, plan_hash, decision_id, "
+    "step_id, step_index, action, target, target_version, parameters_sha256, "
+    "flow_id, flow_version, status, attempts, last_error, provider_ref, "
+    "callback_token_sha256, callback_deadline, mode, created_at, updated_at"
+)
+_RECORD_COLUMNS = (
+    "record_seq, tenant_id, workflow_id, dispatch_key, kind, outcome, reason, "
+    "attempt, provider_ref, binding_json, record_mac, mode, recorded_at"
 )
 _INTENT_COLUMNS = (
     "dispatch_key, tenant_id, workflow_id, step_id, plan_hash, status, attempts, "
@@ -670,6 +855,105 @@ class _Transaction:
         ).fetchall()
         return [ApprovalRow(*row) for row in rows]
 
+    # --- S09 dispatch records ---------------------------------------------------
+
+    def dispatch_steps_for(
+        self, tenant_id: str, workflow_id: str
+    ) -> Sequence[DispatchStepRow]:
+        rows = self._db.execute(
+            f"SELECT {_STEP_COLUMNS} FROM dispatch_steps "
+            "WHERE tenant_id = ? AND workflow_id = ? ORDER BY plan_kind, step_index",
+            (tenant_id, workflow_id),
+        ).fetchall()
+        return [DispatchStepRow(*row) for row in rows]
+
+    def dispatch_step(
+        self, tenant_id: str, dispatch_key: str
+    ) -> DispatchStepRow | None:
+        row = self._db.execute(
+            f"SELECT {_STEP_COLUMNS} FROM dispatch_steps "
+            "WHERE tenant_id = ? AND dispatch_key = ?",
+            (tenant_id, dispatch_key),
+        ).fetchone()
+        return None if row is None else DispatchStepRow(*row)
+
+    def insert_dispatch_step(self, row: DispatchStepRow) -> None:
+        values = tuple(getattr(row, c) for c in _STEP_COLUMNS.split(", "))
+        marks = ", ".join("?" for _ in values)
+        self._db.execute(
+            f"INSERT INTO dispatch_steps ({_STEP_COLUMNS}) VALUES ({marks})", values
+        )
+
+    def update_dispatch_step(
+        self,
+        tenant_id: str,
+        dispatch_key: str,
+        *,
+        expected_status: str,
+        expected_attempts: int,
+        status: str,
+        attempts: int,
+        last_error: str | None,
+        provider_ref: str | None,
+        callback_token_sha256: str | None,
+        callback_deadline: str | None,
+        updated_at: str,
+    ) -> bool:
+        cursor = self._db.execute(
+            "UPDATE dispatch_steps SET status = ?, attempts = ?, last_error = ?, "
+            "provider_ref = ?, callback_token_sha256 = ?, callback_deadline = ?, "
+            "updated_at = ? WHERE tenant_id = ? AND dispatch_key = ? "
+            "AND status = ? AND attempts = ?",
+            (
+                status,
+                attempts,
+                last_error,
+                provider_ref,
+                callback_token_sha256,
+                callback_deadline,
+                updated_at,
+                tenant_id,
+                dispatch_key,
+                expected_status,
+                expected_attempts,
+            ),
+        )
+        return cursor.rowcount == 1
+
+    def append_dispatch_record(self, row: DispatchRecordRow) -> int:
+        if row.dispatch_key is not None:
+            step = self.dispatch_step(row.tenant_id, row.dispatch_key)
+            if step is None or step.workflow_id != row.workflow_id:
+                raise StoreUnavailable("Dispatch record step binding is invalid")
+        columns = _RECORD_COLUMNS.removeprefix("record_seq, ")
+        values = tuple(getattr(row, c) for c in columns.split(", "))
+        marks = ", ".join("?" for _ in values)
+        cursor = self._db.execute(
+            f"INSERT INTO dispatch_records ({columns}) VALUES ({marks})", values
+        )
+        sequence = cursor.lastrowid
+        if sequence is None:
+            raise StoreUnavailable("Dispatch record append failed")
+        return sequence
+
+    def dispatch_records_for(
+        self, tenant_id: str, workflow_id: str
+    ) -> Sequence[DispatchRecordRow]:
+        rows = self._db.execute(
+            f"SELECT {_RECORD_COLUMNS} FROM dispatch_records "
+            "WHERE tenant_id = ? AND workflow_id = ? ORDER BY record_seq",
+            (tenant_id, workflow_id),
+        ).fetchall()
+        return [DispatchRecordRow(*row) for row in rows]
+
+    def insert_callback_nonce(self, row: CallbackNonceRow) -> bool:
+        cursor = self._db.execute(
+            "INSERT OR IGNORE INTO callback_nonces "
+            "(tenant_id, nonce, dispatch_key, received_at) VALUES (?, ?, ?, ?)",
+            (row.tenant_id, row.nonce, row.dispatch_key, row.received_at),
+        )
+        return cursor.rowcount == 1
+
 
 class SqliteWorkflowStore:
     """Durable SQLite implementation of the workflow store port."""
@@ -677,10 +961,11 @@ class SqliteWorkflowStore:
     def __init__(self, path: Path) -> None:
         """Open (and if new, initialize) the database at ``path``.
 
-        A new database is created at version 3. A version-2 database is
-        migrated to version 3, and a version-1 database through version 2 to
-        version 3, each in one exclusive transaction that either fully applies
-        or fully rolls back (existing rows are never rewritten).
+        A new database is created at version 4. A version-3 database is
+        migrated to version 4, a version-2 database through version 3, and a
+        version-1 database through versions 2 and 3, each in one exclusive
+        transaction that either fully applies or fully rolls back (existing
+        rows are never rewritten).
 
         Raises:
             StoreCorrupted: If the schema version is unknown, or the database
@@ -702,36 +987,52 @@ class SqliteWorkflowStore:
                         _SCHEMA
                         + _AGENT_STEPS_DDL
                         + _POLICY_DDL
+                        + _DISPATCH_DDL
                         + "INSERT OR IGNORE INTO schema_info (singleton, version) "
                         f"VALUES (1, {SCHEMA_VERSION});\n",
                     )
                 row = db.execute("SELECT version FROM schema_info").fetchone()
                 if row is not None and row[0] == 1:
-                    # v1 -> v2 -> v3 in one exclusive transaction. Module
+                    # v1 -> v2 -> v3 -> v4 in one exclusive transaction. Module
                     # attributes are read at call time (failure simulation).
-                    self._script(db, _MIGRATION_V1_TO_V2 + _MIGRATION_V2_TO_V3)
+                    self._script(
+                        db,
+                        _MIGRATION_V1_TO_V2 + _MIGRATION_V2_TO_V3 + _MIGRATION_V3_TO_V4,
+                    )
                     row = db.execute("SELECT version FROM schema_info").fetchone()
                 elif row is not None and row[0] == 2:
                     if not set(_SCHEMA_V2_OBJECTS) <= self._objects(db):
                         raise StoreCorrupted("Workflow store schema is incomplete")
-                    self._script(db, _MIGRATION_V2_TO_V3)
+                    self._script(db, _MIGRATION_V2_TO_V3 + _MIGRATION_V3_TO_V4)
+                    row = db.execute("SELECT version FROM schema_info").fetchone()
+                elif row is not None and row[0] == 3:
+                    if not set(_SCHEMA_V2_OBJECTS + _SCHEMA_V3_OBJECTS) <= (
+                        self._objects(db)
+                    ):
+                        raise StoreCorrupted("Workflow store schema is incomplete")
+                    self._script(db, _MIGRATION_V3_TO_V4)
                     row = db.execute("SELECT version FROM schema_info").fetchone()
                 present = self._objects(db)
         except sqlite3.Error:
             raise StoreUnavailable("Workflow store unavailable") from None
         if row is None or row[0] != SCHEMA_VERSION:
             raise StoreCorrupted("Unexpected workflow store schema version")
-        if not set(_SCHEMA_V2_OBJECTS + _SCHEMA_V3_OBJECTS) <= present:
+        if (
+            not set(_SCHEMA_V2_OBJECTS + _SCHEMA_V3_OBJECTS + _SCHEMA_V4_OBJECTS)
+            <= present
+        ):
             raise StoreCorrupted("Workflow store schema is incomplete")
 
     @staticmethod
     def _objects(db: sqlite3.Connection) -> set[str]:
-        """Names of the S07 and S08 schema objects present."""
+        """Names of the S07, S08, and S09 schema objects present."""
         return {
             name
             for (name,) in db.execute(
                 "SELECT name FROM sqlite_master WHERE name LIKE 'agent_steps%' "
-                "OR name LIKE 'policy_decisions%' OR name LIKE 'approvals%'"
+                "OR name LIKE 'policy_decisions%' OR name LIKE 'approvals%' "
+                "OR name LIKE 'dispatch_steps%' OR name LIKE 'dispatch_records%' "
+                "OR name LIKE 'callback_nonces%'"
             )
         }
 
@@ -835,6 +1136,28 @@ class SqliteWorkflowStore:
             (tenant_id, workflow_id),
         )
         return [PolicyDecisionRow(*row) for row in rows]  # type: ignore[arg-type]
+
+    def dispatch_steps(
+        self, tenant_id: str, workflow_id: str
+    ) -> Sequence[DispatchStepRow]:
+        """Return the workflow's dispatch steps in step order (S09)."""
+        rows = self._read(
+            f"SELECT {_STEP_COLUMNS} FROM dispatch_steps "
+            "WHERE tenant_id = ? AND workflow_id = ? ORDER BY plan_kind, step_index",
+            (tenant_id, workflow_id),
+        )
+        return [DispatchStepRow(*row) for row in rows]  # type: ignore[arg-type]
+
+    def dispatch_records(
+        self, tenant_id: str, workflow_id: str
+    ) -> Sequence[DispatchRecordRow]:
+        """Return the workflow's dispatch records in durable order (S09)."""
+        rows = self._read(
+            f"SELECT {_RECORD_COLUMNS} FROM dispatch_records "
+            "WHERE tenant_id = ? AND workflow_id = ? ORDER BY record_seq",
+            (tenant_id, workflow_id),
+        )
+        return [DispatchRecordRow(*row) for row in rows]  # type: ignore[arg-type]
 
     def workflows_in_states(self, states: Sequence[str]) -> Sequence[WorkflowRow]:
         """Return workflows of every tenant in the given states (recovery)."""

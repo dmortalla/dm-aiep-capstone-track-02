@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
@@ -356,6 +356,74 @@ class ApprovalRow:
     mode: str
 
 
+@dataclass(frozen=True)
+class DispatchStepRow:
+    """One approved plan step's durable dispatch state (S09, schema v4).
+
+    Binding columns (everything except ``status``, ``attempts``,
+    ``last_error``, ``provider_ref``, ``callback_token_sha256``,
+    ``callback_deadline``, and ``updated_at``) are immutable in the store.
+    Only the SHA-256 of the current attempt's callback token is kept.
+    """
+
+    dispatch_key: str
+    tenant_id: str
+    workflow_id: str
+    plan_kind: str
+    plan_hash: str
+    decision_id: str
+    step_id: str
+    step_index: int
+    action: str
+    target: str
+    target_version: int
+    parameters_sha256: str
+    flow_id: str
+    flow_version: str
+    status: str
+    attempts: int
+    last_error: str | None
+    provider_ref: str | None
+    callback_token_sha256: str | None
+    callback_deadline: str | None
+    mode: str
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class DispatchRecordRow:
+    """One append-only dispatch execution record (S09, schema v4).
+
+    Identifiers, enums, sanitized codes, and timestamps only. The
+    ``authorized`` record carries the canonical binding and its HMAC.
+    """
+
+    record_seq: int
+    tenant_id: str
+    workflow_id: str
+    dispatch_key: str | None
+    kind: str
+    outcome: str
+    reason: str | None
+    attempt: int
+    provider_ref: str | None
+    binding_json: str | None
+    record_mac: str | None
+    mode: str
+    recorded_at: str
+
+
+@dataclass(frozen=True)
+class CallbackNonceRow:
+    """One consumed callback nonce (S09, schema v4); append-only."""
+
+    tenant_id: str
+    nonce: str
+    dispatch_key: str
+    received_at: str
+
+
 class WorkflowTransaction(Protocol):
     """Atomic primitives available inside one store transaction."""
 
@@ -449,6 +517,56 @@ class WorkflowTransaction(Protocol):
         """Return the workflow's approval records in durable order (S08)."""
         ...
 
+    # --- S09 dispatch records (schema v4) -------------------------------------
+
+    def dispatch_steps_for(
+        self, tenant_id: str, workflow_id: str
+    ) -> Sequence[DispatchStepRow]:
+        """Return the workflow's dispatch steps in step order (S09)."""
+        ...
+
+    def dispatch_step(
+        self, tenant_id: str, dispatch_key: str
+    ) -> DispatchStepRow | None:
+        """Return the tenant's dispatch step for a key, or ``None`` (S09)."""
+        ...
+
+    def insert_dispatch_step(self, row: DispatchStepRow) -> None:
+        """Insert one dispatch step; a duplicate raises ``StoreUnavailable``."""
+        ...
+
+    def update_dispatch_step(
+        self,
+        tenant_id: str,
+        dispatch_key: str,
+        *,
+        expected_status: str,
+        expected_attempts: int,
+        status: str,
+        attempts: int,
+        last_error: str | None,
+        provider_ref: str | None,
+        callback_token_sha256: str | None,
+        callback_deadline: str | None,
+        updated_at: str,
+    ) -> bool:
+        """Compare-and-set a step's mutable fields; false if it changed."""
+        ...
+
+    def append_dispatch_record(self, row: DispatchRecordRow) -> int:
+        """Append one dispatch record (S09); return its durable sequence."""
+        ...
+
+    def dispatch_records_for(
+        self, tenant_id: str, workflow_id: str
+    ) -> Sequence[DispatchRecordRow]:
+        """Return the workflow's dispatch records in durable order (S09)."""
+        ...
+
+    def insert_callback_nonce(self, row: CallbackNonceRow) -> bool:
+        """Record a callback nonce; false if the tenant already used it."""
+        ...
+
 
 class WorkflowStore(Protocol):
     """Durable workflow state store (provider-independent)."""
@@ -489,25 +607,56 @@ class WorkflowStore(Protocol):
         """Return the workflow's policy decision records (S08)."""
         ...
 
+    def dispatch_steps(
+        self, tenant_id: str, workflow_id: str
+    ) -> Sequence[DispatchStepRow]:
+        """Return the workflow's dispatch steps in step order (S09)."""
+        ...
+
+    def dispatch_records(
+        self, tenant_id: str, workflow_id: str
+    ) -> Sequence[DispatchRecordRow]:
+        """Return the workflow's dispatch records in durable order (S09)."""
+        ...
+
 
 @dataclass(frozen=True)
 class DispatchRequest:
-    """An idempotent external action request (deterministic simulator in S04)."""
+    """An idempotent external action request.
+
+    S04 uses the first five fields. S09 adds the exact approved binding
+    (target, catalog-validated parameters, plan identity), the allowlisted
+    flow alias, the workflow correlation ID, and the one-time callback token.
+    The token is never shown in ``repr``.
+    """
 
     idempotency_key: str
     tenant_id: str
     workflow_id: str
     step_id: str
     action: str
+    target: str = ""
+    parameters_json: str = "{}"
+    plan_hash: str = ""
+    plan_kind: str = "action"
+    flow_id: str = ""
+    correlation_id: str = ""
+    callback_token: str = field(default="", repr=False)
+    callback_not_after: str = ""
 
 
 @dataclass(frozen=True)
 class DispatchReceipt:
-    """The adapter's report of a dispatch. It is untrusted until verified (S11)."""
+    """The adapter's report of a dispatch. It is untrusted until verified (S11).
+
+    ``status`` is ``completed`` (terminal report received) or ``accepted``
+    (the receiver will report the terminal status by callback, S09).
+    """
 
     idempotency_key: str
     applied_now: bool
     external_ref: str
+    status: str = "completed"
 
 
 class ActionTimeout(Exception):
@@ -529,6 +678,44 @@ class ActionPort(Protocol):
         self, request: DispatchRequest, *, timeout_seconds: float
     ) -> DispatchReceipt:
         """Perform the action at most once per idempotency key."""
+        ...
+
+
+# --- S09: Power Automate flow transport port (ADR-002) ---------------------------
+
+
+@dataclass(frozen=True)
+class FlowRequest:
+    """One outbound flow trigger request. Headers may hold the flow token."""
+
+    flow_id: str
+    flow_version: str
+    headers: tuple[tuple[str, str], ...] = field(repr=False)
+    body: bytes = field(repr=False)
+
+
+@dataclass(frozen=True)
+class FlowResponse:
+    """The receiver's raw reply. Untrusted; the adapter classifies it."""
+
+    status: int
+    body: bytes = field(repr=False)
+    headers: tuple[tuple[str, str], ...] = ()
+
+
+class FlowTransportError(Exception):
+    """A transport fault before any reply (for example a refused connection)."""
+
+
+class FlowTransport(Protocol):
+    """Carries one flow trigger request (simulator in S09; HTTPS in S10).
+
+    Raises ``ActionTimeout`` when the deadline passes (the outcome is then
+    unknown) and ``FlowTransportError`` for other transport faults.
+    """
+
+    def send(self, request: FlowRequest, *, timeout_seconds: float) -> FlowResponse:
+        """Send the request and return the receiver's reply."""
         ...
 
 

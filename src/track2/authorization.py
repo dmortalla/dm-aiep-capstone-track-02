@@ -70,6 +70,7 @@ class Operation(StrEnum):
     ROLE_ASSIGN = "role.assign"
     AUDIT_READ_TENANT = "audit.read_tenant"
     LIVE_AUTHORIZATION_MANAGE = "live_authorization.manage"
+    DISPATCH_STATUS_REPORT = "dispatch.status_report"
 
 
 class ResourceType(StrEnum):
@@ -93,6 +94,7 @@ OPERATION_RESOURCE: Mapping[Operation, ResourceType] = MappingProxyType(
         Operation.ROLE_ASSIGN: ResourceType.PRINCIPAL,
         Operation.AUDIT_READ_TENANT: ResourceType.TENANT,
         Operation.LIVE_AUTHORIZATION_MANAGE: ResourceType.TENANT,
+        Operation.DISPATCH_STATUS_REPORT: ResourceType.TENANT,
     }
 )
 
@@ -108,6 +110,9 @@ HUMAN_ONLY_OPERATIONS = frozenset(
 
 OUT_OF_BAND_OPERATIONS = frozenset({Operation.LIVE_AUTHORIZATION_MANAGE})
 """Never granted to any runtime role (DM-02: out-of-band human admin path)."""
+
+SERVICE_ONLY_OPERATIONS = frozenset({Operation.DISPATCH_STATUS_REPORT})
+"""Operations no human role may hold (S09 tightening: status callbacks)."""
 
 ASSIGNABLE_ROLES = frozenset({Role.VIEWER, Role.OPERATOR, Role.APPROVER})
 """Roles an admin may grant at runtime. Admin and service roles are not."""
@@ -161,7 +166,7 @@ PERMISSION_MATRIX: Mapping[Role, frozenset[Operation]] = MappingProxyType(
             {Operation.WORKFLOW_READ, Operation.TARGET_CHECK}
         ),
         Role.AGENT_RUNTIME: frozenset(),
-        Role.INTEGRATION_CALLBACK: frozenset(),
+        Role.INTEGRATION_CALLBACK: frozenset({Operation.DISPATCH_STATUS_REPORT}),
     }
 )
 """The single source of truth for role permissions (SEC-03)."""
@@ -187,6 +192,8 @@ def check_matrix_invariants(matrix: Mapping[Role, frozenset[Operation]]) -> None
             raise ValueError("Out-of-band operations cannot be granted")
         if role in SERVICE_ROLES and operations & HUMAN_ONLY_OPERATIONS:
             raise ValueError("Service roles cannot hold human-only operations")
+        if role in HUMAN_ROLES and operations & SERVICE_ONLY_OPERATIONS:
+            raise ValueError("Human roles cannot hold service-only operations")
     if Operation.APPROVAL_DECIDE in matrix[Role.ADMIN]:
         raise ValueError("Administrators are bounded and cannot approve")
     for operations in matrix.values():
