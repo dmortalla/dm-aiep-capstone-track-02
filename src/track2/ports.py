@@ -1,6 +1,6 @@
 """Provider-independent interfaces."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -873,4 +873,180 @@ class AgentModelPort(Protocol):
 
     def complete(self, request: ModelRequest) -> ModelReply:
         """Return the model's raw reply for one request."""
+        ...
+
+
+# --- S10-C1: live authority foundation (ADR-009, DM-02, COST-01) ----------------
+
+
+class LiveAuthorizationInvalid(Exception):
+    """Live authority is missing, invalid, or does not cover the request.
+
+    ``reason`` is a stable, sanitized code; no record content is carried.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class LiveBudgetExhausted(LiveAuthorizationInvalid):
+    """A reservation would exceed a per-run or per-tenant hard budget."""
+
+
+class LiveControlUnavailable(Exception):
+    """The live-control store is missing, unreadable, corrupt, or inconsistent."""
+
+
+@dataclass(frozen=True)
+class BudgetUsage:
+    """Provider-neutral live usage units (calls and tokens, never currency)."""
+
+    model_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    embedding_calls: int = 0
+    flow_calls: int = 0
+
+    def as_tuple(self) -> tuple[int, int, int, int, int]:
+        """The five quantities in field order."""
+        return (
+            self.model_calls,
+            self.input_tokens,
+            self.output_tokens,
+            self.embedding_calls,
+            self.flow_calls,
+        )
+
+
+BUDGET_FIELDS = (
+    "model_calls",
+    "input_tokens",
+    "output_tokens",
+    "embedding_calls",
+    "flow_calls",
+)
+
+
+@dataclass(frozen=True)
+class AcceptedVersion:
+    """One signed document version accepted by the live-control store."""
+
+    tenant_id: str
+    kind: str
+    version: int
+    document_id: str
+    digest: str
+    payload: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class LiveAuditRow:
+    """One append-only live-control audit event (sanitized; no secrets)."""
+
+    sequence: int
+    tenant_id: str
+    event: str
+    actor_kind: str
+    actor_id: str
+    document_id: str
+    version: int
+    reason: str
+    mode: str
+    origin: str
+    recorded_at: str
+
+
+@dataclass(frozen=True)
+class Reservation:
+    """A durable pre-call budget reservation. It is never refunded."""
+
+    reservation_id: int
+    tenant_id: str
+    run_id: str
+    provider: str
+    units: BudgetUsage
+
+
+class LiveControlStore(Protocol):
+    """Durable, separate live-control ledger (its own transaction boundary).
+
+    Every method fails closed with ``LiveControlUnavailable`` on storage
+    faults. Version and budget operations are atomic.
+    """
+
+    @property
+    def store_id(self) -> str:
+        """Random identity fixed when the store was initialized."""
+        ...
+
+    @property
+    def trust_anchor(self) -> str:
+        """SHA-256 of the admin public key pinned at initialization."""
+        ...
+
+    def accept_version(
+        self,
+        *,
+        tenant_id: str,
+        kind: str,
+        version: int,
+        document_id: str,
+        digest: str,
+        payload: str,
+        supersedes: int | None,
+        now: str,
+    ) -> AcceptedVersion | None:
+        """Accept a verified document version atomically.
+
+        Returns the previously accepted version this one supersedes (or
+        ``None``). Raises ``LiveAuthorizationInvalid`` on rollback, a
+        same-version conflict, or inconsistent supersession.
+        """
+        ...
+
+    def latest_version(self, tenant_id: str, kind: str) -> AcceptedVersion | None:
+        """The highest accepted version of ``kind`` for the tenant."""
+        ...
+
+    def reserve(
+        self,
+        *,
+        tenant_id: str,
+        run_id: str,
+        provider: str,
+        document_id: str,
+        version: int,
+        units: BudgetUsage,
+        run_limit: BudgetUsage,
+        tenant_limit: BudgetUsage,
+        now: str,
+        successor: AcceptedVersion | None = None,
+        check_time: Callable[[], str] | None = None,
+    ) -> Reservation:
+        """Check both ceilings and record the reservation in one transaction.
+
+        Raises ``LiveBudgetExhausted`` (nothing recorded) if either the run's
+        or the tenant's accumulated usage plus ``units`` exceeds its limit.
+        A verified successor advances only if the reservation commits.
+        The clock callback rechecks the grant window after acquiring the lock.
+        """
+        ...
+
+    def record_overage(
+        self, reservation: Reservation, units: BudgetUsage, *, now: str
+    ) -> None:
+        """Append usage observed beyond a reservation (never a refund)."""
+        ...
+
+    def usage(self, tenant_id: str, run_id: str | None = None) -> BudgetUsage:
+        """Accumulated reserved usage for the tenant, or for one of its runs."""
+        ...
+
+    def append_audit(self, row: LiveAuditRow) -> int:
+        """Append one audit event and return its sequence number."""
+        ...
+
+    def audit_events(self, tenant_id: str) -> Sequence[LiveAuditRow]:
+        """The tenant's live-control audit events in sequence order."""
         ...

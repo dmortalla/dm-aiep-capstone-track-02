@@ -210,3 +210,16 @@ Limits:
 - The simulated receiver proves safe replay against an idempotent receiver only. A real flow is not presumed idempotent.
 - A residual window remains between the final inventory and authority re-check and the external call.
 - S09 is pending independent review and owner acceptance.
+
+## S10-C1 live authority foundation (candidate)
+
+DETERMINISTIC FOUNDATION — NO LIVE PROVIDER ADAPTER. S10-C1 adds the authority that a future live run must pass: Ed25519-signed live authorization records, an administrator-signed live inventory snapshot, and a separate append-only live-control store with atomic per-run and per-tenant budgets. It adds one pinned runtime dependency, `cryptography==50.0.2`.
+
+```bash
+PYTHONPATH=src uv run --no-sync python -m pytest tests/test_s10_live_authorization.py tests/test_s10_live_inventory.py
+```
+
+- Deterministic mode stays the default and needs no keys or configuration. `TRACK2_MODE=live` (server-side configuration only; names in `.env.example`) verifies the signed record, the pinned trust anchor, the control store, and, for dispatch, the inventory, and is then refused with `live_adapters_unavailable`, because no live adapter exists in C1. There is no live-labelled fallback.
+- `scripts/live_admin.py` is the out-of-band administrator tool (`create`, `extend`, `revoke`, `sign-inventory`, `show`). It is the only code that loads a private key or signs, and the runtime never imports it. Keep the private key outside the repository and the runtime host. The tool checks the named administrator against the principal and role directories; locally those are fixtures, so a passing check is a fixture label, not an authenticated person.
+- A signed inventory snapshot proves integrity and who signed it, not that its claims are true; the administrator validates targets before signing.
+- Not in C1: Vertex AI adapters (C2), the Power Automate HTTPS transport and live dispatch (C3), the reviewer demonstration (C3), managed Cloud SQL, pgvector, and Secret Manager (S14), and any live run. All tests use throwaway keys and synthetic records. PA-04 remains Planned with no E4 evidence. S10-C1 is pending review and owner acceptance.

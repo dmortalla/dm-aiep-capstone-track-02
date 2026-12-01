@@ -111,6 +111,16 @@ S09 (Power Automate integration) is implemented as one deterministic candidate o
 
 Deferred: the live HTTPS transport and its run of the shared contract (S10, B2); the live flow, safe target, and E4 run (B1, B3, after S10); verification and compensation (S11); exporters and the R-08 gaps (S12); deployment and a public callback endpoint (S14). No requirement is marked Verified.
 
+## S10-C1 candidate update (2026-11-30)
+
+S10-C1 (live authority foundation, chunk 1 of 3) is implemented as one deterministic candidate on baseline `5fb6669aaf8c5524477c8b2abcd7a9962779c064` (the S09 commit), following the accepted Step 132 plan and owner decisions HD-1 to HD-6 (approved, with conditions) and HD-7 and HD-8 (deferred). It is pending independent review.
+
+- **Live authorization (DM-02, SCN-08).** Ed25519-signed records (one new pinned runtime dependency, `cryptography==50.0.2`, HD-2), created only by the out-of-band `scripts/live_admin.py`, verified at composition and before every reservation. Expired, not-yet-valid, revoked, rolled-back, conflicting, tampered, wrong-tenant, wrong-provider, wrong-store, and substituted-key cases are refused and audited. No runtime principal can manage records.
+- **Live inventory (SEC-02 S10 slice, HD-4).** An administrator-signed snapshot behind the existing inventory port, re-validated on every lookup, with shared contract tests against the S03 fixture inventory.
+- **Live-control store and budgets (HD-6, COST-01 contribution).** A separate append-only SQLite store (the workflow schema stays at version 4) with atomic per-run and per-tenant reservations that restart, replacement, extension, and revocation never reset.
+- **Composition.** Deterministic remains the default with no keys. `TRACK2_MODE=live` verifies the full authority and is then refused with `live_adapters_unavailable`; nothing returns a deterministic runtime under a live label.
+- **Not in C1.** Vertex AI adapters and the credential path (C2, HD-3), the Power Automate HTTPS transport and live dispatch wiring (C3, S09 B2), the reviewer demonstration (C3), managed Cloud SQL, pgvector, and Secret Manager (S14, HD-1), any live run (HD-7, HD-8 deferred). Fixture identities support tests and labelled local demonstrations only and are not independent human approval (HD-5). PA-04 remains Planned with no E4. No requirement is marked Verified.
+
 ## Summary
 
 | Item | State |
@@ -143,7 +153,7 @@ Deferred: the live HTTPS transport and its run of the shared contract (S10, B2);
 | S07 Multi-agent orchestration | In progress (candidate pending independent review) |
 | S08 Policy and human approvals | In progress (candidate pending independent review) |
 | S09 Power Automate integration | In progress (deterministic candidate pending independent review) |
-| S10 GCP and Vertex AI live adapters | Planned |
+| S10 GCP and Vertex AI live adapters | In progress (C1 live authority candidate pending independent review; C2 and C3 not started) |
 | S11 Verification, compensation, and recovery | Planned |
 | S12 Observability, evaluation, cost, and SLO | Planned |
 | S13 Streamlit reviewer/operator interface | Planned |
@@ -183,7 +193,7 @@ Deferred: the live HTTPS transport and its run of the shared contract (S10, B2);
 | Q-03 | Is a Microsoft tenant with Power Automate (including the HTTP trigger) available for E4 evidence? If not, PA-04 is Not met and the release is a deterministic milestone only. | **Still deferred** (owner decision B1 at S09 Step 130, 2026-11-27): the S09 deterministic candidate needs no tenant; live work waits for S10 and this decision |
 | Q-04 | Should any action class ever be pre-approved by policy? | **Decided "No" for S08 (owner decision H1(a), 2026-11-26).** Strict HITL stays: no action class is pre-approved, compensation included; enforced by the rules validator and a property test. Any future change needs the owner's decision and a superseding ADR. |
 | Q-05 | Proposed technology choices are not owner-approved implementation choices: SQLite for the local store, Cloud SQL for PostgreSQL with pgvector, Terraform, an HTTP API framework, Secret Manager, **Cloud Run, Artifact Registry, and Cloud Trace / Monitoring / Logging**. Each is confirmed or replaced in S02, S04, S05, S10, or S14. Please confirm that approach, or approve specific choices now. | Open |
-| Q-06 | Which authoritative system of record supplies the live tenant resource inventory (ARCHITECTURE.md section 4.2)? No provider implementation is assumed. | Open, decided before S10 (no live dispatch without a validated source) |
+| Q-06 | Which authoritative system of record supplies the live tenant resource inventory (ARCHITECTURE.md section 4.2)? No provider implementation is assumed. | **Decided for S10 (owner decision HD-4(a), 2026-11-30):** an owner-curated, administrator-signed snapshot is the local bounded live-inventory authority; the administrator validates the claims before signing, and a signature does not prove them true. A real system-of-record import may later replace it behind the same port |
 
 ## Owner decisions recorded 2026-11-11
 

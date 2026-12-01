@@ -94,11 +94,11 @@ Owner = the story that must deliver the acceptance test. Contributing = stories 
 | EVAL-01 | CR-T4, AD-11 | ADR-010 | S12 | S05 | AT-EVAL-01 | E2 | Planned (S05 contribution implemented: retrieval metrics report consumable by the S12 harness) |
 | EVAL-02 | CR-D3, AD-11, AD-13 | ADR-010, ADR-009 | S12 | — | AT-EVAL-02 | E3 (det), E4 (live) | Planned |
 | SLO-01 | CR-T4, AD-11 | ADR-010 | S12 | S14 | AT-SLO-01 | E3, E5 | Planned |
-| COST-01 | CR-T4, CR-T7, AD-11, AD-14 | ADR-010, ADR-009 | S12 | S10 | AT-COST-01 | E2 | Planned |
+| COST-01 | CR-T4, CR-T7, AD-11, AD-14 | ADR-010, ADR-009 | S12 | S10 | AT-COST-01 | E2 | Planned (S12 owns). S10-C1 contribution implemented, candidate: durable, atomic pre-call reservations against per-run and per-tenant hard ceilings in calls and tokens, never reset by restart, new run, replacement, extension, or revocation, no refund; concurrency and restart tests. Cost per step and currency estimates remain S12 |
 | DM-01 | AD-13 | ADR-009, ADR-001 | S02 | — | AT-DM-01 | E2, E3 | Planned |
-| DM-02 | AD-13, AD-14 | ADR-009, ADR-005 | S10 | S03 | AT-DM-02 | E2 | Planned |
+| DM-02 | AD-13, AD-14 | ADR-009, ADR-005 | S10 | S03 | AT-DM-02 | E2 | Implemented (S10-C1 candidate, pending independent review): signed Ed25519 live authorization records created only by the out-of-band admin tool, verified at composition and every use, trust anchor pinned in the separate live-control store, rollback, conflict, revocation, expiry, tenant, provider, and tamper refusals audited; runtime principals cannot manage records (`tests/test_s10_live_authorization.py`). Live composition still refuses: no live adapter exists in C1 |
 | DM-03 | AD-11, AD-13 | ADR-009, ADR-010 | S02 | S12, S13 | AT-DM-03 | E2 | Planned |
-| DM-04 | AD-13 | ADR-009 | S10 | — | AT-DM-04 | E2 | Planned |
+| DM-04 | AD-13 | ADR-009 | S10 | — | AT-DM-04 | E2 | Planned: live adapter fault tests are S10-C2 and S10-C3. C1 contribution: no live-labelled fallback (live mode raises `LiveModeRefused`) |
 | DM-05 | AD-13, CR-D3 | ADR-009 | S14 | S12 | AT-DM-05 | E0 + review | Planned |
 | UI-01 | AD-12 | ADR-011 | S13 | — | AT-UI-01 | E2 | Planned |
 | UI-02 | AD-06, AD-12 | ADR-011, ADR-005 | S13 | — | AT-UI-02 | E2 | Planned |
@@ -125,7 +125,7 @@ These items cannot be fully tested by one story because the data paths or compon
 | SEC-02 | Pre-policy target check | S08 | A plan step with a cross-tenant or out-of-scope target is rejected before policy evaluation (implemented, S08 candidate) |
 | SEC-02 | Pre-dispatch target check | S09 | Dispatch is refused for a target that fails the check, including a cross-tenant target (implemented, S09 candidate) |
 | SEC-02 | Pre-compensation-dispatch target check | S11 | Compensation dispatch is refused for a target that fails the check |
-| SEC-02 | Validated live inventory source | S10 | Live dispatch is refused until the live resource inventory source is validated. Stale, unknown, or ambiguous records fail closed. |
+| SEC-02 | Validated live inventory source | S10 | Live dispatch is refused until the live resource inventory source is validated. Stale, unknown, or ambiguous records fail closed. (S10-C1 candidate: signed snapshot source and shared contract tests in `tests/test_s10_live_inventory.py`; live dispatch wiring is C3) |
 | SEC-04 | (a) Authorization input boundary | S03 | Authorization takes no agent, retrieval, tool, or callback output |
 | SEC-04 | (b) Agent output | S07 | Hostile or invalid agent output cannot change authorization or state (SCN-07) (implemented, S07 candidate) |
 | SEC-04 | (c) Policy and approval | S08 | Agent output cannot lower or waive a policy decision or satisfy an approval (implemented, S08 candidate) |
@@ -175,4 +175,4 @@ These items cannot be fully tested by one story because the data paths or compon
 | SCN-05 Duplicate signal and replayed dispatch | FR-01, FR-06, REL-03 | S04 (intake) and S09 (dispatch) |
 | SCN-06 False success, with compensation approval cases | FR-05, FR-07, REL-06 | S11 |
 | SCN-07 Invalid LLM output | FR-03, AGT-03, SEC-04 | S07 (implemented, S07 candidate, pending independent review) |
-| SCN-08 Unauthorized live mode and live authorization record tampering | DM-02, DM-04 | S10 |
+| SCN-08 Unauthorized live mode and live authorization record tampering | DM-02, DM-04 | S10 (deterministic refusal scenario implemented in S10-C1, candidate: `test_scn08_unauthorized_live_mode_fails_closed_and_is_audited`; the reviewer demonstration is C3) |

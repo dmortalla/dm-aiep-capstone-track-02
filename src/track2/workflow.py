@@ -356,6 +356,12 @@ class AuditReason(StrEnum):
     CALLBACK_REPLAYED = "callback_replayed"
     CALLBACK_TOKEN_INVALID = "callback_token_invalid"
     CALLBACK_NOT_AWAITING = "callback_not_awaiting"
+    # S10-C1: live authority foundation (reason codes only; no transitions).
+    LIVE_AUTHORIZATION_INVALID = "live_authorization_invalid"
+    LIVE_BUDGET_EXHAUSTED = "live_budget_exhausted"
+    LIVE_PROVIDER_FAILED = "live_provider_failed"
+    LIVE_INVENTORY_UNVALIDATED = "live_inventory_unvalidated"
+    LIVE_MODE_REFUSED = "live_mode_refused"
 
 
 AGENT_FAILURE_REASONS = frozenset(

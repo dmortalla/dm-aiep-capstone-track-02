@@ -4,9 +4,10 @@ import json
 import secrets as secret_tokens
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
+from opentelemetry import metrics, trace
 from opentelemetry.metrics import Meter
 from opentelemetry.trace import Tracer
 
@@ -54,6 +55,7 @@ from track2.adapters.power_automate_simulator import (
     FlowFault,
     SimulatedFlowTransport,
 )
+from track2.adapters.sqlite_live_control import SqliteLiveControlStore
 from track2.adapters.sqlite_store import SqliteWorkflowStore
 from track2.agents.base import override_budgets
 from track2.api import ApiApp
@@ -62,7 +64,27 @@ from track2.audit import AuthorizationAuditLog
 from track2.authorization import Authorizer, PolicySource
 from track2.contracts import Mode
 from track2.dispatch import Checkpoint, DispatchCoordinator, RetryPolicy
-from track2.identity import Clock, DeploymentProfile, IdentityVerifier, ProfileError
+from track2.identity import (
+    Clock,
+    DeploymentProfile,
+    IdentityVerifier,
+    ProfileError,
+    is_identifier,
+)
+from track2.live_authorization import (
+    MAX_ENVELOPE_BYTES as LIVE_MAX_ENVELOPE_BYTES,
+)
+from track2.live_authorization import (
+    MAX_INVENTORY_ENVELOPE_BYTES as LIVE_MAX_INVENTORY_BYTES,
+)
+from track2.live_authorization import PROVIDERS as LIVE_PROVIDERS
+from track2.live_authorization import (
+    LiveAuthority,
+    LiveGate,
+    LiveRefusal,
+    TrustAnchor,
+)
+from track2.live_inventory import ValidatedInventory
 from track2.mcp_client import McpClient, McpError, ServerPin, catalog_fingerprint
 from track2.operations import DecisionSink, SecureOperations
 from track2.orchestrator import (
@@ -77,6 +99,10 @@ from track2.policy import (
     RecordSigner,
 )
 from track2.ports import (
+    BUDGET_FIELDS,
+    BudgetUsage,
+    LiveAuthorizationInvalid,
+    LiveControlUnavailable,
     ModelPort,
     ResourceInventory,
     RoleDirectory,
@@ -1003,3 +1029,251 @@ def compose_dispatch_runtime(
     return DispatchRuntime(
         policy_runtime, dispatcher, callbacks, adapter, transport, port
     )
+
+
+# --- S10-C1: live authority gate (DM-02, SCN-08) ---------------------------------
+#
+# Server-side configuration is necessary but never sufficient: live mode also
+# needs a valid signed live authorization record, the pinned trust anchor, an
+# intact live-control store, and (for dispatch) a validated inventory. In C1
+# no live provider adapter exists, so even fully valid authority is refused
+# with ``live_adapters_unavailable``; nothing ever returns a deterministic
+# runtime under a live label. The configuration mapping comes only from the
+# server process (never from requests, UI, models, tools, or callbacks).
+
+LIVE_CONFIG_KEYS = (
+    "TRACK2_MODE",
+    "TRACK2_LIVE_TENANT",
+    "TRACK2_LIVE_RUN_ID",
+    "TRACK2_LIVE_PROVIDERS",
+    "TRACK2_LIVE_AUTHORIZATION_PATH",
+    "TRACK2_LIVE_CONTROL_STORE_PATH",
+    "TRACK2_LIVE_ADMIN_PUBLIC_KEY",
+    "TRACK2_LIVE_INVENTORY_PATH",
+)
+LIVE_RUN_LIMIT_KEYS: Mapping[str, str] = {
+    name: "TRACK2_LIVE_RUN_MAX_" + name.upper() for name in BUDGET_FIELDS
+}
+
+
+class LiveModeRefused(ValueError):
+    """Live mode was requested and refused (fails closed, stays deterministic)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"Live mode refused: {reason}")
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class LiveSettings:
+    """Validated server-side live configuration (no secret values)."""
+
+    tenant_id: str
+    run_id: str
+    providers: tuple[str, ...]
+    record_path: Path
+    control_store_path: Path
+    trust_anchor: TrustAnchor
+    inventory_path: Path | None
+    run_limit: BudgetUsage | None
+
+
+@dataclass(frozen=True)
+class LiveAuthorityRuntime:
+    """Verified live authority for one tenant and run (no provider adapters)."""
+
+    settings: LiveSettings
+    store: SqliteLiveControlStore
+    authority: LiveAuthority
+    gate: LiveGate
+    inventory: ValidatedInventory | None
+
+
+def bounded_file_reader(path: Path, limit: int) -> Callable[[], bytes | None]:
+    """Read a signed document from disk on every call (size-bounded)."""
+
+    def read() -> bytes | None:
+        try:
+            with path.open("rb") as handle:
+                return handle.read(limit + 1)
+        except OSError:
+            return None
+
+    return read
+
+
+def live_settings(config: Mapping[str, str]) -> LiveSettings:
+    """Parse the live configuration strictly.
+
+    Raises:
+        LiveModeRefused: Missing or invalid configuration.
+    """
+    required = (
+        "TRACK2_LIVE_TENANT",
+        "TRACK2_LIVE_RUN_ID",
+        "TRACK2_LIVE_PROVIDERS",
+        "TRACK2_LIVE_AUTHORIZATION_PATH",
+        "TRACK2_LIVE_CONTROL_STORE_PATH",
+        "TRACK2_LIVE_ADMIN_PUBLIC_KEY",
+    )
+    if any(not isinstance(config.get(key), str) or not config[key] for key in required):
+        raise LiveModeRefused(LiveRefusal.CONFIG_MISSING.value)
+    tenant = config["TRACK2_LIVE_TENANT"]
+    run_id = config["TRACK2_LIVE_RUN_ID"]
+    providers = tuple(
+        sorted({part.strip() for part in config["TRACK2_LIVE_PROVIDERS"].split(",")})
+    )
+    if (
+        not is_identifier(tenant)
+        or not is_identifier(run_id)
+        or not providers
+        or any(provider not in LIVE_PROVIDERS for provider in providers)
+    ):
+        raise LiveModeRefused(LiveRefusal.CONFIG_INVALID.value)
+    try:
+        anchor = TrustAnchor.from_hex(config["TRACK2_LIVE_ADMIN_PUBLIC_KEY"])
+    except LiveAuthorizationInvalid as refused:
+        raise LiveModeRefused(refused.reason) from None
+    limits: dict[str, int] = {}
+    for name, key in LIVE_RUN_LIMIT_KEYS.items():
+        raw = config.get(key)
+        if raw is None:
+            continue
+        if not raw.isascii() or not raw.isdigit() or len(raw) > 12:
+            raise LiveModeRefused(LiveRefusal.RUN_LIMIT_INVALID.value)
+        limits[name] = int(raw)
+    run_limit = None
+    if limits:
+        if set(limits) != set(BUDGET_FIELDS):
+            raise LiveModeRefused(LiveRefusal.RUN_LIMIT_INVALID.value)
+        run_limit = BudgetUsage(**limits)
+    inventory = config.get("TRACK2_LIVE_INVENTORY_PATH")
+    if "power_automate" in providers and not inventory:
+        raise LiveModeRefused(LiveRefusal.INVENTORY_UNVALIDATED.value)
+    return LiveSettings(
+        tenant_id=tenant,
+        run_id=run_id,
+        providers=providers,
+        record_path=Path(config["TRACK2_LIVE_AUTHORIZATION_PATH"]),
+        control_store_path=Path(config["TRACK2_LIVE_CONTROL_STORE_PATH"]),
+        trust_anchor=anchor,
+        inventory_path=Path(inventory) if inventory else None,
+        run_limit=run_limit,
+    )
+
+
+def compose_live_authority(
+    config: Mapping[str, str],
+    *,
+    clock: Clock,
+    tracer: Tracer | None = None,
+    meter: Meter | None = None,
+) -> LiveAuthorityRuntime:
+    """Verify every live-authority precondition; refuse with an audit on failure.
+
+    Opens the existing live-control store (never creates one), binds the
+    configured trust anchor to the store's pinned anchor, verifies the signed
+    record for every configured provider, and validates the inventory
+    snapshot when one is configured (required for ``power_automate``).
+
+    Raises:
+        LiveModeRefused: With the sanitized reason. Refusals are audited in
+            the live-control store whenever the store itself is usable.
+    """
+    if config.get("TRACK2_MODE") != Mode.LIVE.value:
+        raise LiveModeRefused(LiveRefusal.CONFIG_INVALID.value)
+    settings = live_settings(config)
+    try:
+        store = SqliteLiveControlStore(settings.control_store_path)
+    except LiveControlUnavailable:
+        raise LiveModeRefused(LiveRefusal.CONTROL_UNAVAILABLE.value) from None
+    try:
+        authority = LiveAuthority(settings.trust_anchor, store, clock=clock)
+    except LiveAuthorizationInvalid as refused:
+        raise LiveModeRefused(refused.reason) from None
+    live_tracer = tracer if tracer is not None else trace.get_tracer("track2.live")
+    live_meter = meter if meter is not None else metrics.get_meter("track2.live")
+    gate = LiveGate(
+        authority,
+        bounded_file_reader(settings.record_path, LIVE_MAX_ENVELOPE_BYTES),
+        tenant_id=settings.tenant_id,
+        run_id=settings.run_id,
+        run_limit=settings.run_limit,
+        tracer=live_tracer,
+        reservations_counter=live_meter.create_counter(
+            "track2.live.budget.reservations",
+            unit="{reservation}",
+            description="Live budget reservation attempts",
+        ),
+    )
+    try:
+        record = None
+        for provider in settings.providers:
+            record = gate.check(provider)
+        inventory = None
+        if settings.inventory_path is not None:
+            inventory = ValidatedInventory(
+                settings.trust_anchor,
+                store,
+                bounded_file_reader(settings.inventory_path, LIVE_MAX_INVENTORY_BYTES),
+                tenant_id=settings.tenant_id,
+                clock=clock,
+            )
+            inventory.validate()
+        authority.audit(
+            tenant_id=settings.tenant_id,
+            event="live_authorization_verified",
+            reason="verified",
+            record=record,
+        )
+    except LiveAuthorizationInvalid as refused:
+        _audit_live_refusal(authority, settings.tenant_id, refused.reason)
+        raise LiveModeRefused(refused.reason) from None
+    return LiveAuthorityRuntime(settings, store, authority, gate, inventory)
+
+
+def _audit_live_refusal(authority: LiveAuthority, tenant: str, reason: str) -> None:
+    try:
+        authority.audit(tenant_id=tenant, event="live_mode_refused", reason=reason)
+    except LiveAuthorizationInvalid:
+        pass  # The refusal stands; the store could not record it.
+
+
+def resolve_runtime_mode(
+    config: Mapping[str, str] | None = None,
+    *,
+    clock: Clock | None = None,
+    tracer: Tracer | None = None,
+    meter: Meter | None = None,
+) -> Mode:
+    """Select the runtime mode from server-side configuration only.
+
+    Deterministic is the default and needs no keys. ``TRACK2_MODE=live``
+    verifies the full live authority and then, in S10-C1, refuses because no
+    live provider adapter exists. There is no fallback: a refusal raises.
+
+    Raises:
+        LiveModeRefused: Live requested but refused (always, in C1).
+    """
+    settings = config if config is not None else {}
+    requested = settings.get("TRACK2_MODE", Mode.DETERMINISTIC.value)
+    if requested == Mode.DETERMINISTIC.value:
+        return Mode.DETERMINISTIC
+    if requested != Mode.LIVE.value:
+        raise LiveModeRefused(LiveRefusal.CONFIG_INVALID.value)
+    runtime = compose_live_authority(
+        settings,
+        clock=clock if clock is not None else _wall_clock,
+        tracer=tracer,
+        meter=meter,
+    )
+    _audit_live_refusal(
+        runtime.authority,
+        runtime.settings.tenant_id,
+        LiveRefusal.ADAPTERS_UNAVAILABLE.value,
+    )
+    raise LiveModeRefused(LiveRefusal.ADAPTERS_UNAVAILABLE.value)
+
+
+def _wall_clock() -> datetime:
+    return datetime.now(UTC)
