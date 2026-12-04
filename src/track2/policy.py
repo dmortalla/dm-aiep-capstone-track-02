@@ -73,6 +73,7 @@ from track2.workflow import (
     AuditReason,
     DecisionStep,
     InvalidTransition,
+    LiveRuntimeAuthority,
     PlanKind,
     PolicyDecisionRecord,
     PolicyOutcome,
@@ -84,6 +85,7 @@ from track2.workflow import (
     decision_digest_of,
     decision_id_for,
     record_canonical,
+    require_runtime_mode,
 )
 
 DECISION_POLICY_VERSION = "s08-decision-policy-v1"
@@ -516,14 +518,22 @@ class PolicyStage:
         mode: Mode = Mode.DETERMINISTIC,
         checkpoint: Callable[[str], None] | None = None,
         monotonic: Callable[[], float] = time.monotonic,
+        live_authority: LiveRuntimeAuthority | None = None,
     ) -> None:
         """Create the stage (composition root only).
 
+        Live mode needs ``live_authority``: the verified S10 live authority
+        the live composition root passes (S10-C2). It only labels the stage
+        live; it grants no action authority. Decisions stay application
+        owned (the deterministic engine, rules, catalog, and inventory are
+        unchanged) and the live model reaches this stage only through the
+        advisor, which can add scrutiny but never lower or approve.
+
         Raises:
-            ValueError: If a non-deterministic mode is requested.
+            ValueError: If a non-deterministic mode is requested without the
+                live authority.
         """
-        if mode is not Mode.DETERMINISTIC:
-            raise ValueError("Live mode is not implemented")
+        require_runtime_mode(mode, live_authority)
         self._workflows = workflows
         self._authorizer = authorizer
         self._rules = rules
@@ -1001,6 +1011,9 @@ def _rejected(draft: AgentStepDraft, reason: AuditReason) -> AgentStepDraft:
         AuditReason.AGENT_BUDGET_EXCEEDED,
         AuditReason.AGENT_ERROR,
         AuditReason.WORKFLOW_BUDGET_EXCEEDED,
+        AuditReason.LIVE_AUTHORIZATION_INVALID,
+        AuditReason.LIVE_BUDGET_EXHAUSTED,
+        AuditReason.LIVE_PROVIDER_FAILED,
     }
     return AgentStepDraft(
         agent_role=draft.agent_role,

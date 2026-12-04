@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from opentelemetry import metrics, trace
 from opentelemetry.metrics import Meter
@@ -100,12 +101,15 @@ from track2.policy import (
 )
 from track2.ports import (
     BUDGET_FIELDS,
+    AgentModelPort,
     BudgetUsage,
+    EmbeddingPort,
     LiveAuthorizationInvalid,
     LiveControlUnavailable,
     ModelPort,
     ResourceInventory,
     RoleDirectory,
+    ScoredChunk,
     SecretsPort,
     WorkflowParticipationSource,
     WorkflowReader,
@@ -116,7 +120,13 @@ from track2.power_automate import (
     FlowAllowlist,
     PowerAutomateActionAdapter,
 )
-from track2.rag import DEFAULT_CORPUS, IngestReport, KnowledgeService, load_corpus
+from track2.rag import (
+    DEFAULT_CORPUS,
+    IngestReport,
+    KnowledgeService,
+    RetrievalUnavailable,
+    load_corpus,
+)
 from track2.tool_harness import (
     ToolAuditLog,
     ToolHarness,
@@ -126,7 +136,16 @@ from track2.tool_harness import (
     ToolSpec,
     ToolUnavailable,
 )
-from track2.workflow import RetentionPolicy, WorkflowService
+from track2.workflow import (
+    LiveRuntimeAuthority,
+    RetentionPolicy,
+    WorkflowService,
+    require_runtime_mode,
+)
+
+if TYPE_CHECKING:
+    from track2.adapters.live.https_json import Opener
+    from track2.adapters.live.vertex_ai import VertexConfig
 
 
 @dataclass(frozen=True)
@@ -175,6 +194,7 @@ def compose_security(
     inventory: ResourceInventory | None = None,
     scope_policy: PolicySource | None = None,
     approvals: Callable[[Authorizer, WorkflowService], ApprovalService] | None = None,
+    live_authority: LiveRuntimeAuthority | None = None,
 ) -> SecurityRuntime:
     """Wire identity, authorization, operations, and the API.
 
@@ -203,8 +223,7 @@ def compose_security(
         ValueError: If live mode is requested.
         ProfileError: If a non-local profile is requested.
     """
-    if mode is not Mode.DETERMINISTIC:
-        raise ValueError("Live mode is not implemented")
+    require_runtime_mode(mode, live_authority)
     if profile is not DeploymentProfile.LOCAL:
         raise ProfileError("Fixture identities are permitted only locally")
     now = clock if clock is not None else fixture_clock
@@ -1267,6 +1286,18 @@ def resolve_runtime_mode(
         tracer=tracer,
         meter=meter,
     )
+    if runtime.settings.providers == ("vertex_ai",) and _vertex_configured(settings):
+        try:
+            vertex_settings(settings)
+        except LiveModeRefused as refused:
+            _audit_live_refusal(
+                runtime.authority, runtime.settings.tenant_id, refused.reason
+            )
+            raise
+        # S10-C2: a Vertex-only live runtime can be composed; the caller must
+        # then use ``compose_live_orchestration_runtime``, which re-verifies
+        # the authority and checks the credential before any provider call.
+        return Mode.LIVE
     _audit_live_refusal(
         runtime.authority,
         runtime.settings.tenant_id,
@@ -1277,3 +1308,349 @@ def resolve_runtime_mode(
 
 def _wall_clock() -> datetime:
     return datetime.now(UTC)
+
+
+# --- S10-C2: Vertex AI live orchestration runtime (ADR-001, ADR-009) ------------
+#
+# The live adapters are imported lazily inside the live path, so deterministic
+# composition never imports or instantiates them. Every Vertex request goes
+# through the C1 LiveGate (verify, then durable reservation). The S08 policy
+# and approval components are composed here with C1 authority. The standalone
+# policy and dispatch composition entry points continue to refuse live mode.
+
+VERTEX_CONFIG_KEYS = (
+    "TRACK2_VERTEX_PROJECT",
+    "TRACK2_VERTEX_LOCATION",
+    "TRACK2_VERTEX_MODEL",
+    "TRACK2_VERTEX_EMBEDDING_LOCATION",
+    "TRACK2_VERTEX_EMBEDDING_MODEL",
+    "TRACK2_VERTEX_EMBEDDING_DIMENSION",
+)
+VERTEX_OPTIONAL_KEYS = ("TRACK2_VERTEX_MAX_OUTPUT_TOKENS",)
+GENERATION_TIMEOUT_SECONDS = 30.0
+GENERATION_DEADLINE_SECONDS = 60.0
+EMBEDDING_TIMEOUT_SECONDS = 15.0
+EMBEDDING_DEADLINE_SECONDS = 30.0
+
+
+def _vertex_configured(config: Mapping[str, str]) -> bool:
+    return any(config.get(key) for key in VERTEX_CONFIG_KEYS)
+
+
+def vertex_settings(config: Mapping[str, str]) -> VertexConfig:
+    """Parse the trusted Vertex configuration strictly.
+
+    Raises:
+        LiveModeRefused: Missing or invalid configuration.
+    """
+    from track2.adapters.live.vertex_ai import VertexConfig
+
+    if any(not config.get(key) for key in VERTEX_CONFIG_KEYS):
+        raise LiveModeRefused(LiveRefusal.CONFIG_MISSING.value)
+    dimension = config["TRACK2_VERTEX_EMBEDDING_DIMENSION"]
+    max_output = config.get("TRACK2_VERTEX_MAX_OUTPUT_TOKENS", "2048")
+    if not (dimension.isascii() and dimension.isdigit() and len(dimension) <= 5):
+        raise LiveModeRefused(LiveRefusal.CONFIG_INVALID.value)
+    if not (max_output.isascii() and max_output.isdigit() and len(max_output) <= 6):
+        raise LiveModeRefused(LiveRefusal.CONFIG_INVALID.value)
+    try:
+        return VertexConfig(
+            project=config["TRACK2_VERTEX_PROJECT"],
+            generation_location=config["TRACK2_VERTEX_LOCATION"],
+            generation_model=config["TRACK2_VERTEX_MODEL"],
+            embedding_location=config["TRACK2_VERTEX_EMBEDDING_LOCATION"],
+            embedding_model=config["TRACK2_VERTEX_EMBEDDING_MODEL"],
+            embedding_dimension=int(dimension),
+            max_output_tokens=int(max_output),
+        )
+    except TypeError, ValueError:
+        raise LiveModeRefused(LiveRefusal.CONFIG_INVALID.value) from None
+
+
+@dataclass(frozen=True)
+class LiveOrchestrationRuntime:
+    """Vertex-backed orchestration, policy, and approvals (S10-C2, mode=live).
+
+    The live model drives Triage, Context, Planning, and the advisory
+    Risk/Policy step. The S08 policy stage and approval service are the
+    accepted application components, labelled live: decisions come from the
+    deterministic engine and rules, approvals only from eligible independent
+    humans (synthetic local fixture identities, HD-5). The runtime ends at
+    ``APPROVED``: no dispatcher or action adapter is composed (live dispatch
+    and its validated inventory are C3 and still refused). Read-only tools
+    remain the reviewed fixture MCP server (live MCP is out of S10 scope).
+    """
+
+    mode: Mode
+    authority: LiveAuthorityRuntime
+    security: SecurityRuntime
+    store: SqliteWorkflowStore
+    service: WorkflowService
+    knowledge: KnowledgeService
+    index: InMemoryKnowledgeIndex
+    ingest: IngestReport
+    tools: ToolRuntime
+    model: AgentModelPort
+    embedder: EmbeddingPort
+    orchestrator: Orchestrator
+    policy: PolicyStage
+    approvals: ApprovalService
+    signer: RecordSigner
+    decision_policy: DecisionPolicySource
+    inventory: OverlayInventory
+    scope_policy: OverlayScopePolicy
+    participation: ParticipationOverlay
+
+    def close(self) -> None:
+        """Release model and tool worker pools."""
+        self.orchestrator.close()
+        self.tools.harness.close()
+
+
+class _TenantKnowledgeService(KnowledgeService):
+    """Keep a tenant's paid embedding adapter behind its retrieval boundary."""
+
+    def __init__(
+        self,
+        tenant: str,
+        index: InMemoryKnowledgeIndex,
+        embedder: EmbeddingPort,
+        *,
+        clock: Clock,
+    ) -> None:
+        super().__init__(index, embedder, clock=clock, tokenize=tokens)
+        self._tenant = tenant
+
+    def ingest(self, documents: Iterable[object]) -> IngestReport:
+        return super().ingest(
+            document
+            for document in documents
+            if not isinstance(document, Mapping)
+            or document.get("tenant_id") == self._tenant
+        )
+
+    def retrieve(
+        self,
+        tenant_id: str,
+        access_labels: frozenset[str],
+        query: str,
+        top_k: int = 3,
+    ) -> tuple[ScoredChunk, ...]:
+        if tenant_id != self._tenant:
+            raise RetrievalUnavailable()
+        return super().retrieve(tenant_id, access_labels, query, top_k)
+
+
+def compose_live_orchestration_runtime(
+    database: Path,
+    *,
+    config: Mapping[str, str],
+    secrets: SecretsPort,
+    clock: Clock,
+    opener: Opener | None = None,
+    corpus: Path = DEFAULT_CORPUS,
+    budgets: Mapping[str, Mapping[str, object]] | None = None,
+    tracer: Tracer | None = None,
+    meter: Meter | None = None,
+    checkpoint: Callable[[str], None] | None = None,
+    max_agent_steps: int = MAX_AGENT_STEPS_PER_RUN,
+    max_workflow_tokens: int = MAX_TOKENS_PER_WORKFLOW,
+    decision_policy: DecisionPolicySource | None = None,
+) -> LiveOrchestrationRuntime:
+    """Compose the live Vertex AI orchestration runtime, or refuse.
+
+    Order: explicit ``TRACK2_MODE=live``; the full C1 live authority (signed
+    record, pinned trust anchor, control store, tenant, stable run ID,
+    provider ``vertex_ai`` only); the reviewed Vertex configuration; the
+    short-lived access token and the approval MAC key through ``secrets``;
+    then live corpus ingestion, where every embedding request is authorized
+    and budget-reserved. The S08 policy stage and approval service are then
+    composed exactly as in ``compose_policy_runtime`` but labelled live. Any
+    failure raises ``LiveModeRefused`` (audited when the control store is
+    usable). There is no deterministic substitute on any path.
+
+    Raises:
+        LiveModeRefused: With a sanitized reason.
+    """
+    if config.get("TRACK2_MODE") != Mode.LIVE.value:
+        raise LiveModeRefused(LiveRefusal.CONFIG_INVALID.value)
+    authority = compose_live_authority(config, clock=clock, tracer=tracer, meter=meter)
+    tenant = authority.settings.tenant_id
+    try:
+        from track2.adapters.live.gcp_credentials import (
+            AccessTokenSource,
+            CredentialUnavailable,
+        )
+        from track2.adapters.live.https_json import HttpsJsonClient
+        from track2.adapters.live.vertex_ai import (
+            VertexAgentModel,
+            VertexConfig,
+            VertexEmbedding,
+        )
+
+        if authority.settings.providers != ("vertex_ai",):
+            # Live Power Automate (and any combined runtime) is C3.
+            raise LiveModeRefused(LiveRefusal.ADAPTERS_UNAVAILABLE.value)
+        settings = vertex_settings(config)
+        credentials = AccessTokenSource(secrets)
+        try:
+            credentials.token()
+        except CredentialUnavailable as missing:
+            raise LiveModeRefused(missing.reason) from None
+        signer = RecordSigner(secrets)
+        if not signer.available():
+            # Decisions and approvals cannot be bound without the MAC key.
+            raise LiveModeRefused(LiveRefusal.CONFIG_MISSING.value)
+        live_tracer = tracer if tracer is not None else trace.get_tracer("track2.live")
+        live_meter = meter if meter is not None else metrics.get_meter("track2.live")
+        calls = live_meter.create_counter(
+            "track2.live.provider.calls",
+            unit="{request}",
+            description="Live provider requests by operation and outcome",
+        )
+        generation_client = HttpsJsonClient(
+            VertexConfig.host_for(settings.generation_location),
+            timeout_seconds=GENERATION_TIMEOUT_SECONDS,
+            deadline_seconds=GENERATION_DEADLINE_SECONDS,
+            max_request_bytes=512 * 1024,
+            max_response_bytes=1024 * 1024,
+            opener=opener,
+        )
+        embedding_client = HttpsJsonClient(
+            VertexConfig.host_for(settings.embedding_location),
+            timeout_seconds=EMBEDDING_TIMEOUT_SECONDS,
+            deadline_seconds=EMBEDDING_DEADLINE_SECONDS,
+            max_request_bytes=256 * 1024,
+            max_response_bytes=256 * 1024,
+            opener=opener,
+        )
+        live_authority = authority.authority
+
+        def provider_failure(reason: str) -> None:
+            live_authority.audit(
+                tenant_id=tenant, event="live_provider_failed", reason=reason
+            )
+
+        model = VertexAgentModel(
+            settings,
+            generation_client,
+            credentials,
+            authority.gate,
+            tracer=live_tracer,
+            calls=calls,
+            audit=provider_failure,
+        )
+        embedder = VertexEmbedding(
+            settings,
+            embedding_client,
+            credentials,
+            authority.gate,
+            tracer=live_tracer,
+            calls=calls,
+            audit=provider_failure,
+        )
+        index = InMemoryKnowledgeIndex(cosine)
+        knowledge = _TenantKnowledgeService(tenant, index, embedder, clock=clock)
+        try:
+            report = knowledge.ingest(load_corpus(corpus).documents)
+        except LiveAuthorizationInvalid:
+            raise
+        except Exception:  # noqa: BLE001 - provider faults fail composition closed.
+            raise LiveModeRefused("live_provider_failed") from None
+    except LiveModeRefused as refused:
+        _audit_live_refusal(authority.authority, tenant, refused.reason)
+        raise
+    except LiveAuthorizationInvalid as refused:
+        _audit_live_refusal(authority.authority, tenant, refused.reason)
+        raise LiveModeRefused(refused.reason) from None
+    store = SqliteWorkflowStore(database)
+    service = WorkflowService(store, mode=Mode.LIVE, clock=clock)
+    rules = decision_policy if decision_policy is not None else FixtureDecisionPolicy()
+    shared_inventory = OverlayInventory(FixtureResourceInventory())
+    scope = OverlayScopePolicy(FixturePolicySource())
+    participation = ParticipationOverlay()
+    holder: list[ApprovalService] = []
+    component_authority = LiveRuntimeAuthority(authority.gate, "vertex_ai")
+
+    def build_approvals(
+        authorizer: Authorizer, workflows: WorkflowService
+    ) -> ApprovalService:
+        approvals = ApprovalService(
+            workflows,
+            authorizer,
+            rules,
+            signer,
+            tracer=tracer,
+            meter=meter,
+            mode=Mode.LIVE,
+            live_authority=component_authority,
+        )
+        holder.append(approvals)
+        return approvals
+
+    security = compose_security(
+        Mode.LIVE,
+        clock=clock,
+        workflows=service,
+        participation=participation,
+        workflow_service=service,
+        knowledge=knowledge,
+        inventory=shared_inventory,
+        scope_policy=scope,
+        approvals=build_approvals,
+        live_authority=component_authority,
+    )
+    participation.bind(service)
+    tools = build_tool_harness(
+        FixtureMode.NORMAL, knowledge=knowledge, include_evidence_hashes=True
+    )
+    orchestrator = Orchestrator(
+        service,
+        tools.harness,
+        model,
+        shared_inventory,
+        budgets=override_budgets(budgets or {}),
+        tracer=tracer,
+        meter=meter,
+        checkpoint=checkpoint,
+        mode=Mode.LIVE,
+        max_agent_steps=max_agent_steps,
+        max_workflow_tokens=max_workflow_tokens,
+        live_authority=component_authority,
+    )
+    stage = PolicyStage(
+        service,
+        security.authorizer,
+        rules,
+        signer,
+        orchestrator.advise,
+        tracer=tracer,
+        meter=meter,
+        mode=Mode.LIVE,
+        checkpoint=checkpoint,
+        live_authority=component_authority,
+    )
+    authority.authority.audit(
+        tenant_id=tenant, event="live_runtime_composed", reason="vertex_ai"
+    )
+    return LiveOrchestrationRuntime(
+        Mode.LIVE,
+        authority,
+        security,
+        store,
+        service,
+        knowledge,
+        index,
+        report,
+        tools,
+        model,
+        embedder,
+        orchestrator,
+        stage,
+        holder[0],
+        signer,
+        rules,
+        shared_inventory,
+        scope,
+        participation,
+    )

@@ -166,11 +166,20 @@ def test_architecture_import_boundaries() -> None:
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 module = node.module or ""
+                relative = path.relative_to(source).parts
                 if (
                     module.startswith("track2.adapters")
                     and path.name != "composition.py"
                 ):
-                    assert path.parent.name == "adapters"
+                    # ADR-001: adapter modules (including the nested S10
+                    # ``adapters/live`` package) may import adapters; nothing
+                    # else outside the composition root may.
+                    assert relative[0] == "adapters", path
+                if module.startswith("track2.adapters.live"):
+                    assert relative in {("composition.py",)} or relative[:2] == (
+                        "adapters",
+                        "live",
+                    ), path
                 assert not module.startswith(
                     ("google.cloud", "vertexai", "azure", "openai")
                 )

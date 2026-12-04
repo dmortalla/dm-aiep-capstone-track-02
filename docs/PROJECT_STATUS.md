@@ -121,6 +121,13 @@ S10-C1 (live authority foundation, chunk 1 of 3) is implemented as one determini
 - **Composition.** Deterministic remains the default with no keys. `TRACK2_MODE=live` verifies the full authority and is then refused with `live_adapters_unavailable`; nothing returns a deterministic runtime under a live label.
 - **Not in C1.** Vertex AI adapters and the credential path (C2, HD-3), the Power Automate HTTPS transport and live dispatch wiring (C3, S09 B2), the reviewer demonstration (C3), managed Cloud SQL, pgvector, and Secret Manager (S14, HD-1), any live run (HD-7, HD-8 deferred). Fixture identities support tests and labelled local demonstrations only and are not independent human approval (HD-5). PA-04 remains Planned with no E4. No requirement is marked Verified.
 
+## S10-C1 acceptance and S10-C2 candidate update (2026-12-01)
+
+- **S10-C1 accepted.** Technically accepted at Step 133.2, accepted by the owner at Step 134, and privately committed and pushed at Step 134.1 as `c928f13b43687d22f0217e5ac33201e73ebbe86e` (1721 tests: 1581 S09 baseline plus 140 C1). The C1 entry above is historical.
+- **S10-C2 (Vertex AI integration, chunk 2 of 3)** is implemented as a Builder candidate on `c928f13`, pending independent review. It adds a bounded standard-library HTTPS client, a short-lived access-token boundary through the secrets port (HD-3), Vertex AI generation and embedding adapters on the documented REST `v1` contract with reviewed GA models, and `compose_live_orchestration_runtime`, which composes a live Triage, Context, and Planning runtime only after the full C1 live authority and the credential check. Every provider request, including corpus ingestion and retries, is authorized and budget-reserved first. Three accepted tests were adapted: the two authorized in the brief (`tests/test_s02.py`, `tests/test_s09_power_automate.py`) and, by explicit owner authorization during Step 135, one obsolete line of the C1 test `tests/test_s10_live_authorization.py` that required `adapters/live` not to exist (it now requires the C3 transport to be absent). Evidence is E2 with a fake transport only.
+- **Scope differences resolved (Step 135.1, owner-approved scope amendment).** The Step 135 candidate stopped at `PLANNED` and recorded live faults as `agent_error`, because `policy.py`, `approvals.py`, and `workflow.py` were protected. With the owner's amendment, `PolicyStage` and `ApprovalService` accept live mode only with the verified C1 live authority from the live composition root, which now composes the policy stage and approval service up to `APPROVED`; `workflow.AGENT_FAILURE_REASONS` adds only the three C1 live reason codes. Decision, approval, tenant, role, binding, expiry, and separation-of-duties rules are unchanged. Fixture identities remain test identities (HD-5). Production provider timeout tuning remains deferred; agent step defaults are unchanged.
+- **Not done.** C3 (Power Automate live transport, live dispatch, reviewer demonstration) is not started. No genuine Vertex AI or Power Automate request was made (HD-7, HD-8 deferred); there is no E4 evidence. PA-04 remains Planned. S10 is not complete. S14 still owns OS and IAM separation, whole-store rollback protection, managed state and vector storage, managed secrets, and workload identity.
+
 ## Summary
 
 | Item | State |
@@ -153,7 +160,7 @@ S10-C1 (live authority foundation, chunk 1 of 3) is implemented as one determini
 | S07 Multi-agent orchestration | In progress (candidate pending independent review) |
 | S08 Policy and human approvals | In progress (candidate pending independent review) |
 | S09 Power Automate integration | In progress (deterministic candidate pending independent review) |
-| S10 GCP and Vertex AI live adapters | In progress (C1 live authority candidate pending independent review; C2 and C3 not started) |
+| S10 GCP and Vertex AI live adapters | In progress (C1 accepted and privately committed at `c928f13`; C2 Vertex AI candidate pending independent review; C3 not started) |
 | S11 Verification, compensation, and recovery | Planned |
 | S12 Observability, evaluation, cost, and SLO | Planned |
 | S13 Streamlit reviewer/operator interface | Planned |

@@ -8,8 +8,11 @@ contract double; it does **not** claim any HTTPS transport was tested.
 
 import ast
 import json
+import os
 import socket
 import sqlite3
+import subprocess
+import sys
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -359,9 +362,60 @@ def test_dm_s09_1_live_mode_is_refused_everywhere(tmp_path: Path) -> None:
         )
     with pytest.raises(ValueError):
         CallbackIntake(object(), mode=Mode.LIVE)  # type: ignore[arg-type]
-    assert not (SRC / "adapters" / "live").exists()
-    composition = (SRC / "composition.py").read_text(encoding="utf-8")
-    assert "adapters.live" not in composition
+    # S10-C2 (authorized adaptation): ``adapters/live`` now exists for Vertex
+    # AI. The obsolete existence checks are replaced by stronger ones: no
+    # live Power Automate transport exists, composition imports live adapters
+    # only lazily inside the live path (never at module level), deterministic
+    # dispatch composition loads no live adapter, live adapter imports stay
+    # within the composition root and the live package, and unauthorized live
+    # orchestration still refuses.
+    assert not (SRC / "adapters" / "live" / "power_automate_http.py").exists()
+    composition = ast.parse((SRC / "composition.py").read_text(encoding="utf-8"))
+    for node in composition.body:
+        if isinstance(node, ast.ImportFrom):
+            assert not (node.module or "").startswith("track2.adapters.live")
+    for path in SRC.rglob("*.py"):
+        relative = path.relative_to(SRC).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = {
+            n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+        } | {
+            a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names
+        }
+        if any(n.startswith("track2.adapters.live") for n in names):
+            assert relative == "composition.py" or relative.startswith(
+                "adapters/live/"
+            ), relative
+    database = tmp_path / "p.sqlite3"
+    ledger = tmp_path / "p-ledger.sqlite3"
+    compose_call = (
+        f"rt = compose_dispatch_runtime(Path(r'{database}'), Path(r'{ledger}'))"
+    )
+    report = "print(sorted(m for m in sys.modules if 'adapters.live' in m))"
+    probe_lines = (
+        "import sys",
+        "from pathlib import Path",
+        "from track2.composition import compose_dispatch_runtime",
+        compose_call,
+        "rt.close()",
+        report,
+    )
+    probe = "\n".join(probe_lines)
+    loaded = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={
+            "PYTHONPATH": str(SRC.parent),
+            "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+        },
+    )
+    assert loaded.stdout.strip() == "[]"
+    from track2.composition import compose_orchestration_runtime
+
+    with pytest.raises(ValueError):
+        compose_orchestration_runtime(tmp_path / "o", mode=Mode.LIVE)
 
 
 def test_dm_s09_1_dispatch_runs_with_network_blocked(

@@ -63,6 +63,7 @@ from track2.workflow import (
     AuditReason,
     BindingStep,
     IdempotencyRequest,
+    LiveRuntimeAuthority,
     MutationResult,
     PlanKind,
     PolicyDecisionRecord,
@@ -73,6 +74,7 @@ from track2.workflow import (
     WorkflowSnapshot,
     WorkflowState,
     approval_id_for,
+    require_runtime_mode,
 )
 
 REQUEST_FIELDS = frozenset({"decision", "plan_hash", "workflow_version", "steps"})
@@ -178,14 +180,21 @@ class ApprovalService:
         meter: metrics.Meter | None = None,
         mode: Mode = Mode.DETERMINISTIC,
         monotonic: Callable[[], float] = time.monotonic,
+        live_authority: LiveRuntimeAuthority | None = None,
     ) -> None:
         """Create the service (composition root only).
 
+        Live mode needs ``live_authority``: the verified S10 live authority
+        the live composition root passes (S10-C2). It only labels approval
+        records live; it is not an approval and grants no authority. Every
+        approval still needs an authenticated, eligible, independent human
+        bound to the persisted decision; no model is consulted here.
+
         Raises:
-            ValueError: If a non-deterministic mode is requested.
+            ValueError: If a non-deterministic mode is requested without the
+                live authority.
         """
-        if mode is not Mode.DETERMINISTIC:
-            raise ValueError("Live mode is not implemented")
+        require_runtime_mode(mode, live_authority)
         self._workflows = workflows
         self._authorizer = authorizer
         self._rules = rules

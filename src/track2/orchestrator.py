@@ -53,6 +53,8 @@ from track2.agents.base import (
 from track2.contracts import Mode
 from track2.ports import (
     AgentModelPort,
+    LiveAuthorizationInvalid,
+    LiveBudgetExhausted,
     ModelReply,
     ModelRequest,
     ModelTimeout,
@@ -69,18 +71,23 @@ from track2.workflow import (
     AgentStepOutcome,
     AuditReason,
     InvalidTransition,
+    LiveRuntimeAuthority,
     VersionConflict,
     WorkflowNotFound,
     WorkflowService,
     WorkflowSnapshot,
     WorkflowState,
     canonical_json,
+    require_runtime_mode,
 )
 
 MAX_AGENT_STEPS_PER_RUN = 12
 MAX_TOKENS_PER_WORKFLOW = 24_000
 MODEL_WORKERS = 2
 COST_BASIS = "deterministic-fixture"
+LIVE_COST_BASIS = "live-unpriced"
+"""S10-C2: live usage is metered in tokens; currency pricing is S12."""
+LIVE_RETRY_BACKOFF_SECONDS = 0.25
 
 TELEMETRY_ATTRIBUTE_KEYS = frozenset(
     {
@@ -111,8 +118,14 @@ _FAILED_REASONS = frozenset(
         AuditReason.AGENT_BUDGET_EXCEEDED,
         AuditReason.AGENT_ERROR,
         AuditReason.WORKFLOW_BUDGET_EXCEEDED,
+        AuditReason.LIVE_AUTHORIZATION_INVALID,
+        AuditReason.LIVE_BUDGET_EXHAUSTED,
+        AuditReason.LIVE_PROVIDER_FAILED,
     }
 )
+"""S10-C2: typed live failures (fixed C1 reason codes) are durable agent-step
+and escalation reasons, span and metric reasons, and live-control audit
+reasons alike; the live-control audit adds the sanitized sub-reason."""
 
 
 class RunOutcome(StrEnum):
@@ -239,11 +252,21 @@ class _ModelMeter:
                 try:
                     reply = self._orch.call_model(request, remaining)
                 except ModelUnavailable:
-                    span.set_status(
-                        Status(StatusCode.ERROR, AuditReason.AGENT_ERROR.value)
+                    reason = (
+                        AuditReason.LIVE_PROVIDER_FAILED
+                        if self._orch.mode is Mode.LIVE
+                        else AuditReason.AGENT_ERROR
                     )
+                    span.set_status(Status(StatusCode.ERROR, reason.value))
                     if retried:
-                        raise AgentRejected(AgentFailure.ERROR) from None
+                        raise _StepRejected(reason) from None
+                    if self._orch.mode is Mode.LIVE:
+                        if (
+                            self._deadline - self._orch.monotonic()
+                            <= LIVE_RETRY_BACKOFF_SECONDS
+                        ):
+                            raise _StepRejected(reason) from None
+                        time.sleep(LIVE_RETRY_BACKOFF_SECONDS)
                     retried = True
                     self.attempt += 1
                     self._meter.take()  # A retry consumes the step budget too.
@@ -294,14 +317,20 @@ class Orchestrator:
         max_agent_steps: int = MAX_AGENT_STEPS_PER_RUN,
         max_workflow_tokens: int = MAX_TOKENS_PER_WORKFLOW,
         model_workers: int = MODEL_WORKERS,
+        live_authority: LiveRuntimeAuthority | None = None,
     ) -> None:
         """Create the orchestrator (composition root only).
+
+        Live mode needs ``live_authority``: the verified S10 live authority
+        that only the composition root's live path can pass. Without it a
+        live label is refused, so no caller can label a run live by itself.
 
         Raises:
             ValueError: On invalid budgets, caps, or a non-deterministic mode.
         """
-        if mode is not Mode.DETERMINISTIC:
-            raise ValueError("Live mode is not implemented")
+        require_runtime_mode(mode, live_authority)
+        # S10-C2: live mode is accepted only from the composition root, which
+        # composes a live model solely after the C1 live authority verifies.
         if set(budgets) != set(AgentRole) or not all(
             isinstance(b, AgentBudget) for b in budgets.values()
         ):
@@ -352,6 +381,11 @@ class Orchestrator:
         self._abandoned: set[Future[ModelReply]] = set()
         self._active: set[Future[ModelReply]] = set()
         self._lock = Lock()
+
+    @property
+    def mode(self) -> Mode:
+        """Server-selected execution mode."""
+        return self._mode
 
     @property
     def model_label(self) -> str:
@@ -477,7 +511,13 @@ class Orchestrator:
             raise
         except ModelTimeout:
             raise AgentRejected(AgentFailure.TIMEOUT) from None
+        except LiveBudgetExhausted:
+            raise _StepRejected(AuditReason.LIVE_BUDGET_EXHAUSTED) from None
+        except LiveAuthorizationInvalid:
+            raise _StepRejected(AuditReason.LIVE_AUTHORIZATION_INVALID) from None
         except Exception:  # noqa: BLE001 - model faults are sanitized and escalate.
+            if self._mode is Mode.LIVE:
+                raise _StepRejected(AuditReason.LIVE_PROVIDER_FAILED) from None
             raise AgentRejected(AgentFailure.ERROR) from None
         if (
             not isinstance(reply, ModelReply)
@@ -791,7 +831,9 @@ class Orchestrator:
             _attrs(
                 {
                     "gen_ai.agent.name": role.value,
-                    "track2.cost_basis": COST_BASIS,
+                    "track2.cost_basis": (
+                        LIVE_COST_BASIS if self._mode is Mode.LIVE else COST_BASIS
+                    ),
                     "track2.mode": self._mode.value,
                 }
             ),

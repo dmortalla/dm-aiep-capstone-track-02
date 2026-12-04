@@ -53,11 +53,13 @@ from types import MappingProxyType
 
 from track2.contracts import Mode, WorkflowRecord
 from track2.identity import Clock, aware_now, is_identifier
+from track2.live_authorization import LiveGate
 from track2.ports import (
     AgentStepRow,
     ApprovalRow,
     AuditEventRow,
     IdempotencyRow,
+    LiveAuthorizationInvalid,
     PolicyDecisionRow,
     StoreCorrupted,
     WorkflowParticipation,
@@ -65,6 +67,32 @@ from track2.ports import (
     WorkflowStore,
     WorkflowTransaction,
 )
+
+
+@dataclass(frozen=True)
+class LiveRuntimeAuthority:
+    """Provider and tenant binding from the server-side live composition path."""
+
+    gate: LiveGate
+    provider: str
+
+
+def require_runtime_mode(mode: Mode, authority: LiveRuntimeAuthority | None) -> None:
+    """Require actual C1 verification before constructing a live component."""
+    if mode is Mode.DETERMINISTIC:
+        return
+    if (
+        mode is not Mode.LIVE
+        or type(authority) is not LiveRuntimeAuthority
+        or type(authority.gate) is not LiveGate
+    ):
+        raise ValueError("Live mode is not implemented without verified authority")
+    try:
+        authority.gate.check(authority.provider)
+    except LiveAuthorizationInvalid:
+        raise ValueError(
+            "Live mode is not implemented without verified authority"
+        ) from None
 
 
 class WorkflowState(StrEnum):
@@ -378,9 +406,14 @@ AGENT_FAILURE_REASONS = frozenset(
         AuditReason.PLAN_INVALID_PARAMETERS,
         AuditReason.PLAN_TARGET_UNRESOLVED,
         AuditReason.PLAN_TARGET_TYPE_MISMATCH,
+        # S10-C2: a live model call refused by the C1 gate or failed at the
+        # provider. Fixed C1 reason codes only; no provider text.
+        AuditReason.LIVE_AUTHORIZATION_INVALID,
+        AuditReason.LIVE_BUDGET_EXHAUSTED,
+        AuditReason.LIVE_PROVIDER_FAILED,
     }
 )
-"""Sanitized reasons an agent step may be rejected or fail with (S07)."""
+"""Sanitized reasons an agent step may be rejected or fail with (S07, S10)."""
 
 
 class SignalKind(StrEnum):

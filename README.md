@@ -223,3 +223,17 @@ PYTHONPATH=src uv run --no-sync python -m pytest tests/test_s10_live_authorizati
 - `scripts/live_admin.py` is the out-of-band administrator tool (`create`, `extend`, `revoke`, `sign-inventory`, `show`). It is the only code that loads a private key or signs, and the runtime never imports it. Keep the private key outside the repository and the runtime host. The tool checks the named administrator against the principal and role directories; locally those are fixtures, so a passing check is a fixture label, not an authenticated person.
 - A signed inventory snapshot proves integrity and who signed it, not that its claims are true; the administrator validates targets before signing.
 - Not in C1: Vertex AI adapters (C2), the Power Automate HTTPS transport and live dispatch (C3), the reviewer demonstration (C3), managed Cloud SQL, pgvector, and Secret Manager (S14), and any live run. All tests use throwaway keys and synthetic records. PA-04 remains Planned with no E4 evidence. S10-C1 is pending review and owner acceptance.
+
+## S10-C2 Vertex AI live adapters (candidate)
+
+FAKE PROVIDER TRANSPORT — NOT LIVE. S10-C2 adds Vertex AI generation and embedding adapters behind the existing ports, a bounded standard-library HTTPS client, and a live orchestration runtime gated by the S10-C1 live authority. No provider SDK or new dependency is added, and no genuine Vertex AI request has been made.
+
+```bash
+PYTHONPATH=src uv run --no-sync python -m pytest tests/test_s10_vertex_ai.py tests/test_s10_live_runtime.py
+```
+
+- Deterministic mode is unchanged and needs no credential. `compose_live_orchestration_runtime` is the only live entry point: it requires `TRACK2_MODE=live`, a valid signed live authorization for provider `vertex_ai`, the stable `TRACK2_LIVE_RUN_ID`, the `TRACK2_VERTEX_*` settings in `.env.example`, and a short-lived access token named `GCP_ACCESS_TOKEN` in the server's secrets port (preferably injected per process, never committed).
+- Every Vertex request is authorized and budget-reserved first, through the C1 gate. Provider faults escalate the workflow with the live label; there is no deterministic substitute.
+- The live runtime covers Triage, Context, Planning, the S08 policy stage (with the advisory Risk/Policy step on Vertex), and human approvals, ending at `APPROVED`. Policy decisions stay with the deterministic engine and rules; approvals need an eligible, independent human (synthetic local fixture identities in tests, HD-5); the approval MAC key `APPROVAL_MAC_KEY` must be in the secrets port. Live dispatch and callbacks still refuse live mode (C3).
+- Live authorization, budget, and provider failures are recorded in the workflow with their own reasons (`live_authorization_invalid`, `live_budget_exhausted`, `live_provider_failed`), matching spans and the live-control audit.
+- Not in C2: the Power Automate live transport and reviewer demonstration (C3), any genuine provider run (HD-7, HD-8), and managed infrastructure (S14). PA-04 remains Planned with no E4 evidence. S10-C2 is pending review and owner acceptance.
