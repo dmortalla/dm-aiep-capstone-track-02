@@ -128,6 +128,14 @@ S10-C1 (live authority foundation, chunk 1 of 3) is implemented as one determini
 - **Scope differences resolved (Step 135.1, owner-approved scope amendment).** The Step 135 candidate stopped at `PLANNED` and recorded live faults as `agent_error`, because `policy.py`, `approvals.py`, and `workflow.py` were protected. With the owner's amendment, `PolicyStage` and `ApprovalService` accept live mode only with the verified C1 live authority from the live composition root, which now composes the policy stage and approval service up to `APPROVED`; `workflow.AGENT_FAILURE_REASONS` adds only the three C1 live reason codes. Decision, approval, tenant, role, binding, expiry, and separation-of-duties rules are unchanged. Fixture identities remain test identities (HD-5). Production provider timeout tuning remains deferred; agent step defaults are unchanged.
 - **Not done.** C3 (Power Automate live transport, live dispatch, reviewer demonstration) is not started. No genuine Vertex AI or Power Automate request was made (HD-7, HD-8 deferred); there is no E4 evidence. PA-04 remains Planned. S10 is not complete. S14 still owns OS and IAM separation, whole-store rollback protection, managed state and vector storage, managed secrets, and workload identity.
 
+## S10-C2 acceptance and S10-C3 candidate update (2026-12-06)
+
+- **S10-C2 accepted.** Technically accepted at Step 135.3 and accepted by the owner and privately committed and pushed at Step 136 as `17a61a029908e18edf55b2e67ef870be402efd58` (1899 tests). The C2 entry above is historical. Two residual findings were assigned for later reconciliation: the Q7 token-total regression test (S12) and the TLS worker-occupancy documentation (reconciled in C3, below).
+- **S10-C3 (Power Automate integration, chunk 3 of 3)** is implemented as a Builder candidate on `17a61a0`, pending independent review. It adds the live HTTPS flow transport over the existing `FlowTransport` port, a separate reviewed live flow binding table with its own pin that ships EMPTY, the governed live dispatch composition (`compose_live_dispatch_runtime`, requiring both providers, the validated inventory, and verified C1 authority at three dispatcher points and at the transport reservation), and the runnable deterministic reviewer demonstration `python -m track2.live_demo` (E3). The E4 procedure is documented in the README and not executed.
+- **Owner-approved scope amendments (Step 137).** (1) `src/track2/adapters/live/https_json.py` gained an additive `post_bytes` method, because the documented Power Automate trigger URL carries a signature query and must not receive an `Authorization` header, which the accepted `post` could not express. (2) One obsolete line in each of `tests/test_s09_power_automate.py` and `tests/test_s10_live_authorization.py` asserted that the C3 transport file must not exist; each now asserts that the shipped live binding table is empty. (3) `scripts/live_demo_fixtures.py` is new out-of-band tooling that signs synthetic demonstration material, because the runtime package may hold no signing authority. The demonstration is therefore two commands.
+- **TLS documentation reconciled.** The caller's overall HTTPS deadline is enforced, but a stalled resolver or a stalled TLS handshake can keep occupying a transport worker after it; neither can send the authenticated request (`docs/ARCHITECTURE.md` sections 10.3 and 10.4).
+- **Not done.** No genuine Power Automate or Vertex AI request was made; no live flow binding is active; there is no E4 or E5 evidence. PA-04 remains Planned; the FR-06 and RAG-05 live evidence obligations remain outstanding; HD-7 and HD-8 remain deferred; the Q7 regression test is S12. S10 is not closed.
+
 ## Summary
 
 | Item | State |
@@ -160,7 +168,7 @@ S10-C1 (live authority foundation, chunk 1 of 3) is implemented as one determini
 | S07 Multi-agent orchestration | In progress (candidate pending independent review) |
 | S08 Policy and human approvals | In progress (candidate pending independent review) |
 | S09 Power Automate integration | In progress (deterministic candidate pending independent review) |
-| S10 GCP and Vertex AI live adapters | In progress (C1 accepted and privately committed at `c928f13`; C2 Vertex AI candidate pending independent review; C3 not started) |
+| S10 GCP and Vertex AI live adapters | In progress (C1 accepted and privately committed at `c928f13`; C2 accepted and privately committed at `17a61a0`; C3 Power Automate integration Builder candidate pending independent review; no E4) |
 | S11 Verification, compensation, and recovery | Planned |
 | S12 Observability, evaluation, cost, and SLO | Planned |
 | S13 Streamlit reviewer/operator interface | Planned |

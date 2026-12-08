@@ -741,7 +741,11 @@ def test_lr11_policy_dispatch_and_callbacks_still_refuse_live(tmp_path: Path) ->
             allowlist=FlowAllowlist(),
             mode=Mode.LIVE,
         )
-    assert not (SRC / "adapters" / "live" / "power_automate_http.py").exists()
+    # S10-C3: the live transport exists, but the shipped live flow binding
+    # table is empty and pinned, and only the composition root imports it.
+    from track2.power_automate import LIVE_FLOW_ALLOWLIST
+
+    assert dict(LIVE_FLOW_ALLOWLIST) == {}
 
 
 # --- LR-12 restart and recomposition accounting -----------------------------------
@@ -1206,3 +1210,222 @@ def test_lr20b_missing_approval_key_refuses_live_composition(live: LiveEnv) -> N
     assert refused.value.reason == "live_config_missing"
     assert live.vertex.requests == [] and live.usage() == BudgetUsage()
     assert ("live_mode_refused", "live_config_missing") in live.events()
+
+
+# --- LR-23 .. LR-26 (S10-C3) governed live dispatch composition --------------------
+#
+# DETERMINISTIC — FAKE PROVIDER TRANSPORTS — NOT LIVE. The PAL cases in
+# ``test_s10_power_automate_live.py`` cover the transport and dispatch gates;
+# these cases cover composition, mode selection, and isolation.
+
+PA_URL = (
+    "https://prod-01.lr.synthetic.invalid/workflows/w/triggers/manual/paths/invoke"
+    "?api-version=2016-06-01&sig=CANARYlrSig0001"
+)
+PA_TOKEN = "synthetic-CANARY-lr-flow-token-01"
+
+
+def dispatch_env(tmp: Path) -> LiveEnv:
+    env = LiveEnv(
+        tmp,
+        budget=BudgetUsage(
+            model_calls=60,
+            input_tokens=2_000_000,
+            output_tokens=200_000,
+            embedding_calls=200,
+            flow_calls=5,
+        ),
+        providers=("power_automate", "vertex_ai"),
+        scenarios=S08_SCENARIOS,
+    )
+    inventory = tmp / "inventory.json"
+    inventory.write_bytes(
+        live_admin.sign_inventory(
+            env.store,
+            env.key,
+            live_admin.fixture_directories(),
+            {
+                "tenant_id": TENANT,
+                "source": "synthetic-lr-inventory",
+                "as_of": "2026-11-19T11:00:00Z",
+                "max_age_seconds": 21600,
+                "records": [
+                    {
+                        "resource_id": "svc-a-web",
+                        "owner_tenant_id": TENANT,
+                        "resource_type": "service",
+                        "environment": "production",
+                        "version": 3,
+                        "as_of": "2026-11-19T10:30:00Z",
+                    }
+                ],
+            },
+            admin="adam",
+            origin="test-console",
+            now=NOW,
+        )
+    )
+    env.secrets["PA_FLOW_URL__LR"] = PA_URL
+    env.secrets["PA_FLOW_TOKEN__LR"] = PA_TOKEN
+    return env
+
+
+def dispatch_config(env: LiveEnv, **extra: str) -> dict[str, str]:
+    values = {
+        "TRACK2_LIVE_PROVIDERS": "power_automate,vertex_ai",
+        "TRACK2_LIVE_INVENTORY_PATH": str(env.tmp / "inventory.json"),
+    }
+    values.update(extra)
+    return env.config(**values)
+
+
+def test_lr23_resolver_selects_live_for_both_providers_only_when_complete(
+    tmp_path: Path,
+) -> None:
+    env = dispatch_env(tmp_path)
+    assert resolve_runtime_mode(dispatch_config(env), clock=env.clock) is Mode.LIVE
+    bare = {
+        k: v
+        for k, v in dispatch_config(env).items()
+        if not k.startswith("TRACK2_VERTEX_")
+    }
+    with pytest.raises(LiveModeRefused) as no_vertex:
+        resolve_runtime_mode(bare, clock=env.clock)
+    assert no_vertex.value.reason == "live_adapters_unavailable"
+    with pytest.raises(LiveModeRefused) as no_inventory:
+        resolve_runtime_mode(
+            dispatch_config(env, TRACK2_LIVE_INVENTORY_PATH="<absent>"), clock=env.clock
+        )
+    assert no_inventory.value.reason == "live_inventory_unvalidated"
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"TRACK2_MODE": "<absent>"}, "live_config_invalid"),
+        ({"TRACK2_LIVE_PROVIDERS": "vertex_ai"}, "live_adapters_unavailable"),
+        ({"TRACK2_LIVE_INVENTORY_PATH": "<absent>"}, "live_inventory_unvalidated"),
+        ({"TRACK2_LIVE_TENANT": "tenant-b"}, "live_authorization_wrong_tenant"),
+        ({"TRACK2_VERTEX_MODEL": "<absent>"}, "live_config_missing"),
+    ],
+)
+def test_lr24_live_dispatch_refusals_make_no_provider_request(
+    tmp_path: Path, change: dict[str, str], reason: str
+) -> None:
+    from track2.composition import compose_live_dispatch_runtime
+
+    env = dispatch_env(tmp_path)
+    flows: list[object] = []
+
+    def receiver(request: urllib.request.Request, timeout: float) -> FakeResponse:
+        flows.append(request)
+        return FakeResponse(500, b"")
+
+    with pytest.raises(LiveModeRefused) as refused:
+        compose_live_dispatch_runtime(
+            env.db,
+            config=dispatch_config(env, **change),
+            secrets=EnvironmentSecrets(env.secrets),
+            clock=env.clock,
+            opener=env.vertex,
+            flow_opener=receiver,
+        )
+    assert refused.value.reason == reason
+    assert env.vertex.requests == [] and flows == []
+    assert env.usage() == BudgetUsage()
+
+
+def test_lr25_live_dispatch_runtime_composes_no_deterministic_substitute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from track2.adapters.power_automate_simulator import SimulatedFlowTransport
+    from track2.composition import compose_live_dispatch_runtime
+
+    env = dispatch_env(tmp_path)
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("deterministic substitute constructed in live dispatch")
+
+    for cls in (HashedEmbedder, FixtureAgentModel, SimulatedFlowTransport):
+        monkeypatch.setattr(cls, "__init__", forbidden)
+    runtime = compose_live_dispatch_runtime(
+        env.db,
+        config=dispatch_config(env),
+        secrets=EnvironmentSecrets(env.secrets),
+        clock=env.clock,
+        opener=env.vertex,
+    )
+    try:
+        assert runtime.mode is Mode.LIVE and runtime.callbacks is None
+        assert type(runtime.transport).__name__ == "HttpsFlowTransport"
+        assert dict(runtime.allowlist._bindings) == {}
+        assert runtime.orchestration.mode is Mode.LIVE
+    finally:
+        runtime.close()
+    events = env.events()
+    assert ("live_runtime_composed", "vertex_ai") in events
+    assert ("live_runtime_composed", "power_automate") in events
+
+
+def test_lr26_vertex_and_microsoft_credentials_stay_isolated(tmp_path: Path) -> None:
+    from track2.composition import compose_live_dispatch_runtime
+    from track2.power_automate import LiveFlowAllowlist, LiveFlowBinding
+    from track2.power_automate import live_flow_fingerprint as pin
+
+    env = dispatch_env(tmp_path)
+    binding = LiveFlowBinding(
+        "restart_service", "lr-restart-v1", "1", "LR", "lr.synthetic.invalid", 5.0
+    )
+    flows = LiveFlowAllowlist(
+        {"restart_service": binding}, pin({"restart_service": binding.as_record()})
+    )
+    seen: list[urllib.request.Request] = []
+
+    def receiver(request: urllib.request.Request, timeout: float) -> FakeResponse:
+        seen.append(request)
+        data = request.data
+        assert isinstance(data, bytes)
+        body = json.loads(data)
+        ack = {
+            "schema": "track2.pa-ack.v1",
+            "dispatch_ref": body["dispatch_ref"],
+            "status": "succeeded",
+        }
+        return FakeResponse(200, json.dumps(ack).encode())
+
+    runtime = compose_live_dispatch_runtime(
+        env.db,
+        config=dispatch_config(env),
+        secrets=EnvironmentSecrets(env.secrets),
+        clock=env.clock,
+        opener=env.vertex,
+        flow_opener=receiver,
+        live_allowlist=flows,
+        budgets=RELAXED_TIMEOUTS,
+    )
+    original = runtime.orchestration.model.complete
+
+    def spy(request: ModelRequest) -> ModelReply:
+        env.vertex.local.current = request
+        return original(request)
+
+    runtime.orchestration.model.complete = spy  # type: ignore[method-assign]
+    try:
+        workflow_id = submit(runtime.orchestration, "s08-restart", S08_SCENARIOS)
+        runtime.orchestration.orchestrator.advance(TENANT, workflow_id)
+        runtime.orchestration.policy.evaluate(TENANT, workflow_id)
+        assert decide(runtime.orchestration, workflow_id, "avery")[0] == 200
+        outcome = runtime.dispatcher.dispatch(TENANT, workflow_id)
+    finally:
+        runtime.close()
+    assert outcome.state is WorkflowState.VERIFYING and len(seen) == 1
+    (sent,) = seen
+    flow_headers = json.dumps(sent.header_items()) + sent.full_url
+    assert TOKEN not in flow_headers and TOKEN not in repr(sent.data)
+    assert sent.get_header("Authorization") is None
+    for _, body in env.vertex.requests:
+        text = json.dumps(body)
+        assert PA_TOKEN not in text and "CANARYlrSig" not in text
+    for file in (env.db, env.store_path):
+        for canary in (PA_TOKEN, "CANARYlrSig", TOKEN):
+            assert canary.encode() not in file.read_bytes()

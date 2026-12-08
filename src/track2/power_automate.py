@@ -17,8 +17,10 @@ authorization logic and imports no authority module (architecture test).
 * Replies are classified strictly (``classify_response``); provider bodies
   are never stored or echoed, only sanitized codes.
 * The transport is a port. S09 composes only the deterministic simulator
-  (``adapters/power_automate_simulator.py``); a live HTTPS transport is
-  deferred to S10 (owner decision B2) and must pass the same contract.
+  (``adapters/power_automate_simulator.py``). S10-C3 adds the live HTTPS
+  transport (``adapters/live/power_automate_http.py``), which passes the same
+  contract, and a separate, pinned, EMPTY live binding table
+  (``LIVE_FLOW_ALLOWLIST``): no live flow is activated.
 
 The adapter's success report is untrusted: it is a receipt, not
 verification (S11 verifies by an independent read path).
@@ -234,6 +236,204 @@ class FlowAllowlist:
         if not self._valid or action not in self._bindings:
             raise FlowNotAllowlisted()
         return self._bindings[action]
+
+
+# --- S10-C3: reviewed LIVE flow bindings (separate table, separate pin) --------------
+#
+# Live bindings are deliberately separate from the simulated ``FLOW_ALLOWLIST``
+# (whose content and pin are unchanged). The shipped live table is EMPTY:
+# adding a binding is a separately reviewed code change made only after the
+# owner reports a created flow (HD-8). Nothing read at run time (models,
+# prompts, tool results, callbacks, retrieved documents, configuration, or
+# requests) can add a binding: the table and its pin are source code.
+
+LIVE_SECRET_ALIAS = re.compile(r"[A-Z0-9][A-Z0-9_]{0,47}")
+"""Upper-case alias used to name a live flow's secrets (S09 naming)."""
+LIVE_FLOW_URL_PREFIX = "PA_FLOW_URL__"
+LIVE_FLOW_TOKEN_PREFIX = "PA_FLOW_TOKEN__"
+_HOST_SUFFIX = re.compile(
+    r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+"
+)
+
+
+@dataclass(frozen=True)
+class LiveFlowBinding:
+    """One reviewed catalog action to LIVE flow binding (S10-C3, H.6).
+
+    A live receiver is not proven idempotent, so a live binding always has
+    ``receiver_idempotent=False`` and ``max_attempts=1``: an ambiguous
+    outcome (timeout, connection uncertainty, 429, 5xx) is escalated, never
+    retried. The trigger URL and the application flow token are secrets read
+    per call through the secrets port by the names derived from ``alias``.
+
+    Attributes:
+        action: Catalog action ID.
+        flow_id: Application alias of the flow (never a provider URL or GUID).
+        flow_version: Reviewed flow contract version.
+        alias: Upper-case secret alias; secrets ``PA_FLOW_URL__<alias>`` and
+            ``PA_FLOW_TOKEN__<alias>``.
+        host_suffix: Reviewed trusted destination domain. The configured URL
+            host must equal it or end with ``"." + host_suffix`` (DNS label
+            boundary), so credentials never reach another destination.
+        timeout_seconds: Whole-request deadline for the single attempt.
+        max_attempts: Always 1 for a live binding.
+        receiver_idempotent: Always False for a live binding.
+    """
+
+    action: str
+    flow_id: str
+    flow_version: str
+    alias: str
+    host_suffix: str
+    timeout_seconds: float
+    max_attempts: int = 1
+    receiver_idempotent: bool = False
+
+    @property
+    def url_secret(self) -> str:
+        """Secrets-port name of the trigger URL (a capability secret)."""
+        return LIVE_FLOW_URL_PREFIX + self.alias
+
+    @property
+    def token_secret(self) -> str:
+        """Secrets-port name of the application flow token."""
+        return LIVE_FLOW_TOKEN_PREFIX + self.alias
+
+    def as_record(self) -> dict[str, object]:
+        """Canonical form (fingerprinted)."""
+        return {
+            "action": self.action,
+            "flow_id": self.flow_id,
+            "flow_version": self.flow_version,
+            "alias": self.alias,
+            "host_suffix": self.host_suffix,
+            "timeout_seconds": self.timeout_seconds,
+            "max_attempts": self.max_attempts,
+            "receiver_idempotent": self.receiver_idempotent,
+        }
+
+    def flow_binding(self) -> FlowBinding:
+        """The dispatcher-facing binding (same contract as a simulated one)."""
+        return FlowBinding(
+            action=self.action,
+            flow_id=self.flow_id,
+            flow_version=self.flow_version,
+            timeout_seconds=self.timeout_seconds,
+            max_attempts=self.max_attempts,
+            receiver_idempotent=self.receiver_idempotent,
+            token_secret=self.token_secret,
+        )
+
+    def is_reviewable(self) -> bool:
+        """Whether the binding satisfies every structural live-binding rule."""
+        return (
+            isinstance(self.action, str)
+            and isinstance(self.flow_id, str)
+            and _FLOW_ID.fullmatch(self.flow_id) is not None
+            and isinstance(self.flow_version, str)
+            and re.fullmatch(r"[0-9]{1,6}", self.flow_version) is not None
+            and isinstance(self.alias, str)
+            and LIVE_SECRET_ALIAS.fullmatch(self.alias) is not None
+            and isinstance(self.host_suffix, str)
+            and _HOST_SUFFIX.fullmatch(self.host_suffix) is not None
+            and isinstance(self.timeout_seconds, (int, float))
+            and not isinstance(self.timeout_seconds, bool)
+            and 0 < self.timeout_seconds <= 30
+            and type(self.max_attempts) is int
+            and self.max_attempts == 1
+            and self.receiver_idempotent is False
+        )
+
+
+def live_flow_fingerprint(bindings: Mapping[str, Mapping[str, object]]) -> str:
+    """SHA-256 over canonical live binding records (keyed by action)."""
+    canonical = json.dumps(
+        {name: dict(record) for name, record in bindings.items()},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+LIVE_FLOW_ALLOWLIST: Mapping[str, LiveFlowBinding] = MappingProxyType({})
+"""Reviewed LIVE flow bindings. Ships EMPTY: no live flow is activated."""
+
+REVIEWED_LIVE_FLOW_BINDINGS: Mapping[str, Mapping[str, object]] = MappingProxyType({})
+"""Independent transcription of the reviewed live bindings (empty)."""
+
+LIVE_FLOW_ALLOWLIST_PIN = live_flow_fingerprint(REVIEWED_LIVE_FLOW_BINDINGS)
+"""Pin of ``LIVE_FLOW_ALLOWLIST``; any difference refuses every live dispatch."""
+
+
+class LiveFlowAllowlist(FlowAllowlist):
+    """The pinned LIVE action-to-flow allowlist (empty in the shipped code).
+
+    Same interface as ``FlowAllowlist`` for the dispatcher (``binding_for``
+    returns a ``FlowBinding`` with ``max_attempts=1`` and a non-idempotent
+    receiver). The live transport resolves the full ``LiveFlowBinding`` by
+    flow alias and version. A pin mismatch or any structurally invalid
+    binding refuses every action (``flow_not_allowlisted``).
+    """
+
+    def __init__(
+        self,
+        bindings: Mapping[str, LiveFlowBinding] = LIVE_FLOW_ALLOWLIST,
+        pin: str = LIVE_FLOW_ALLOWLIST_PIN,
+    ) -> None:
+        """Validate the live bindings against the pin (no superclass state)."""
+        self._live = MappingProxyType(dict(bindings))
+        records = {
+            name: binding.as_record()
+            for name, binding in self._live.items()
+            if isinstance(binding, LiveFlowBinding)
+        }
+        self.fingerprint = live_flow_fingerprint(records)
+        flows = [
+            b.flow_id for b in self._live.values() if isinstance(b, LiveFlowBinding)
+        ]
+        self._valid = (
+            self.fingerprint == pin
+            and len(records) == len(self._live)
+            and len(set(flows)) == len(flows)
+            and all(
+                name == binding.action and binding.is_reviewable()
+                for name, binding in self._live.items()
+            )
+        )
+        self._bindings = MappingProxyType(
+            {name: binding.flow_binding() for name, binding in self._live.items()}
+            if self._valid
+            else {}
+        )
+
+    def live_binding_for_flow(self, flow_id: str, flow_version: str) -> LiveFlowBinding:
+        """Return the reviewed live binding for a flow alias and version.
+
+        Raises:
+            FlowNotAllowlisted: Unknown flow, version mismatch, or failed pin.
+        """
+        if self._valid:
+            for binding in self._live.values():
+                if binding.flow_id == flow_id and binding.flow_version == flow_version:
+                    return binding
+        raise FlowNotAllowlisted()
+
+
+def trusted_host(host: str, suffix: str) -> bool:
+    """Whether ``host`` is ``suffix`` or a subdomain of it (label boundary).
+
+    ``evil-example.com`` and ``example.com.evil.net`` do not match
+    ``example.com``; only ``example.com`` and ``*.example.com`` do.
+    """
+    if not (
+        isinstance(host, str)
+        and isinstance(suffix, str)
+        and _HOST_SUFFIX.fullmatch(host)
+        and _HOST_SUFFIX.fullmatch(suffix)
+    ):
+        return False
+    return host == suffix or host.endswith("." + suffix)
 
 
 class ProviderPermanentError(PermanentActionError):

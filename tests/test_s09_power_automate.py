@@ -364,12 +364,18 @@ def test_dm_s09_1_live_mode_is_refused_everywhere(tmp_path: Path) -> None:
         CallbackIntake(object(), mode=Mode.LIVE)  # type: ignore[arg-type]
     # S10-C2 (authorized adaptation): ``adapters/live`` now exists for Vertex
     # AI. The obsolete existence checks are replaced by stronger ones: no
-    # live Power Automate transport exists, composition imports live adapters
+    # live flow binding exists, composition imports live adapters
     # only lazily inside the live path (never at module level), deterministic
     # dispatch composition loads no live adapter, live adapter imports stay
     # within the composition root and the live package, and unauthorized live
     # orchestration still refuses.
-    assert not (SRC / "adapters" / "live" / "power_automate_http.py").exists()
+    # S10-C3 (authorized adaptation): the live transport exists; the shipped
+    # live flow binding table is empty and pinned, so nothing can dispatch live.
+    from track2.power_automate import LIVE_FLOW_ALLOWLIST, LiveFlowAllowlist
+
+    assert dict(LIVE_FLOW_ALLOWLIST) == {}
+    with pytest.raises(FlowNotAllowlisted):
+        LiveFlowAllowlist().binding_for("restart_service")
     composition = ast.parse((SRC / "composition.py").read_text(encoding="utf-8"))
     for node in composition.body:
         if isinstance(node, ast.ImportFrom):

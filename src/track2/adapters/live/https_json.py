@@ -21,11 +21,22 @@ Security properties:
   chunks and refused as soon as the cap is exceeded, never loaded unbounded.
 * **Time.** A bounded worker enforces the caller's overall I/O deadline.
   On deadline the connected socket is shut down, which also interrupts
-  buffered header or body reads. A stuck resolver can occupy a worker,
-  but cannot send a request after resolving past the deadline.
+  buffered header or body reads. A stalled resolver or a stalled TLS
+  handshake can keep occupying a worker after the caller's deadline has
+  been reported (the worker is not forcibly terminated, and at most
+  ``MAX_IN_FLIGHT`` workers exist per client), but neither can send the
+  authenticated request: the request is written only after the connection
+  is established and the cancellation and deadline checks pass.
 * **Sanitized failures.** Errors carry only a fixed ``kind``; no URL, header,
   body, credential, or provider error text appears in exceptions or ``repr``.
   Non-2xx bodies are never read.
+* **Raw bodies (S10-C3).** ``post_bytes`` sends pre-serialized bytes to a
+  validated path with an optional validated query (for example a reviewed
+  capability URL whose query holds a signature), with only caller-named,
+  validated, non-reserved headers and **no** ``Authorization`` header. It
+  uses the same destination, TLS, proxy, redirect, deadline, worker, and
+  bounded-read machinery. It returns the status of a 3xx without following
+  it, and never reads a non-2xx body.
 """
 
 from __future__ import annotations
@@ -40,7 +51,7 @@ import ssl
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from queue import Empty, Queue
 from threading import BoundedSemaphore, Event, Thread
@@ -53,6 +64,24 @@ _PATH = re.compile(r"/[A-Za-z0-9._~:/-]{1,1024}")
 _BEARER = re.compile(r"[A-Za-z0-9._~+/=-]{16,4096}")
 CHUNK_BYTES = 16384
 MAX_IN_FLIGHT = 2
+_QUERY = re.compile(r"[A-Za-z0-9._~%=&+-]{1,4096}")
+_HEADER_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
+_HEADER_VALUE = re.compile(r"[\x21-\x7e](?:[\x20-\x7e]{0,4094}[\x21-\x7e])?")
+MAX_EXTRA_HEADERS = 8
+RESERVED_HEADERS = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "host",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "cookie",
+        "expect",
+        "te",
+        "upgrade",
+    }
+)
 
 
 class TransportError(Exception):
@@ -84,6 +113,14 @@ class JsonResponse:
 
     status: int
     body: object = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class RawReply:
+    """HTTP status and, for 2xx only, the bounded raw body (``post_bytes``)."""
+
+    status: int
+    body: bytes = field(default=b"", repr=False)
 
 
 class RawResponse(Protocol):
@@ -128,6 +165,44 @@ def strict_json_bytes(data: bytes) -> object:
         parse_constant=_no_constant,
         parse_float=_finite_float,
     )
+
+
+def valid_host(host: object) -> bool:
+    """Whether ``host`` is an acceptable fixed destination (lowercase DNS name)."""
+    return isinstance(host, str) and _HOST.fullmatch(host) is not None
+
+
+def valid_target(path: object, query: object = None) -> bool:
+    """Whether a ``post_bytes`` path and optional query pass validation."""
+    if (
+        not isinstance(path, str)
+        or not _PATH.fullmatch(path)
+        or "//" in path
+        or "/." in path
+    ):
+        return False
+    return query is None or (
+        isinstance(query, str) and _QUERY.fullmatch(query) is not None
+    )
+
+
+def valid_headers(headers: Sequence[tuple[str, str]]) -> bool:
+    """Whether extra ``post_bytes`` headers are valid, unique, and unreserved."""
+    if len(headers) > MAX_EXTRA_HEADERS:
+        return False
+    seen: set[str] = set()
+    for name, value in headers:
+        if (
+            not isinstance(name, str)
+            or not isinstance(value, str)
+            or not _HEADER_NAME.fullmatch(name)
+            or not _HEADER_VALUE.fullmatch(value)
+            or name.lower() in RESERVED_HEADERS
+            or name.lower() in seen
+        ):
+            return False
+        seen.add(name.lower())
+    return True
 
 
 class HttpsJsonClient:
@@ -231,6 +306,54 @@ class HttpsJsonClient:
         except UnicodeDecodeError, ValueError, RecursionError:
             raise TransportError("invalid_json") from None
         return JsonResponse(status, parsed)
+
+    def post_bytes(
+        self,
+        path: str,
+        body: bytes,
+        *,
+        query: str | None = None,
+        headers: Sequence[tuple[str, str]] = (),
+    ) -> RawReply:
+        """Send one POST of pre-serialized bytes; never follow a redirect.
+
+        Args:
+            path: Validated absolute path (same rule as ``post``).
+            body: Request bytes (capped before sending).
+            query: Optional validated query string without ``?``. It may hold a
+                capability signature, so it never appears in errors or ``repr``.
+            headers: Extra request headers. Names must be valid, unique, and
+                not reserved (no ``Authorization``, ``Host``, framing, or
+                cookies); values must be printable ASCII.
+
+        Returns:
+            The status and, for 2xx only, the bounded raw body. A 3xx status is
+            returned without being followed, with an empty body.
+
+        Raises:
+            TransportError: On any refusal or failure (sanitized ``kind``).
+        """
+        if not valid_target(path, query) or not valid_headers(headers):
+            raise TransportError("invalid_request")
+        if not isinstance(body, bytes):
+            raise TransportError("invalid_request")
+        if len(body) > self._max_request:
+            raise TransportError("request_too_large")
+        target = path if query is None else path + "?" + query
+        request = urllib.request.Request(
+            "https://" + self._host + target,
+            data=body,
+            method="POST",
+            headers=dict(headers),
+        )
+        started = self._monotonic()
+        if self._open is None:
+            status, data = self._exchange_with_deadline(target, request, started)
+        else:
+            status, data = self._exchange_test(request, started, self._open)
+        if not 200 <= status < 300:
+            return RawReply(status)
+        return RawReply(status, data)
 
     def _exchange_with_deadline(
         self, path: str, request: urllib.request.Request, started: float

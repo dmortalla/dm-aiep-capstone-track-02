@@ -44,6 +44,19 @@ terminal status consumes the token. A callback never approves, changes a
 plan or policy, marks a workflow verified, or triggers another dispatch.
 
 The adapter's report is not verification: dispatch ends in ``VERIFYING``.
+
+Live mode (S10-C3) is accepted only with a verified C1 ``LiveRuntimeAuthority``
+for ``power_automate`` (exact types, signed record re-verified at
+construction). The signed record is verified again, for the workflow's own
+tenant, at three points: after the S08/S09 gate checks pass (before the gate
+returns its verdict, so also on every per-attempt re-gate), immediately before
+``begin_dispatch`` consumes the approval, and immediately before each external
+attempt. Every S08/S09 check is unchanged and runs first. The live transport
+then verifies once more and reserves one durable flow call per physical
+attempt. A live receiver is non-idempotent (one attempt; ambiguous outcomes
+escalate with their own reason). Live dispatch requires a synchronous
+``succeeded`` acknowledgement: a ``202 Accepted`` is treated as an invalid
+live response and escalates, because live callbacks stay refused.
 """
 
 import hashlib
@@ -70,6 +83,7 @@ from track2.ports import (
     DispatchRecordRow,
     DispatchRequest,
     DispatchStepRow,
+    LiveAuthorizationInvalid,
     PermanentActionError,
     TransientActionError,
     WorkflowTransaction,
@@ -92,6 +106,7 @@ from track2.workflow import (
     AuditEventType,
     AuditReason,
     InvalidTransition,
+    LiveRuntimeAuthority,
     PlanKind,
     PolicyDecisionRecord,
     PolicyOutcome,
@@ -106,6 +121,7 @@ from track2.workflow import (
     canonical_json,
     correlation_id_for,
     policy_decision_from_row,
+    require_runtime_mode,
     snapshot_from_row,
 )
 
@@ -289,6 +305,7 @@ class ApprovedDispatcher:
         tracer: trace.Tracer | None = None,
         meter: metrics.Meter | None = None,
         monotonic: Callable[[], float] = time.monotonic,
+        live_authority: LiveRuntimeAuthority | None = None,
     ) -> None:
         """Create the dispatcher (composition root only).
 
@@ -310,12 +327,24 @@ class ApprovedDispatcher:
             tracer: OpenTelemetry tracer (no-op by default).
             meter: OpenTelemetry meter (no-op by default).
             monotonic: Duration clock.
+            live_authority: Verified C1 authority for ``power_automate``;
+                required for, and only accepted with, ``Mode.LIVE``.
 
         Raises:
-            ValueError: If a non-deterministic mode is requested (live S10).
+            ValueError: Live mode without verified C1 ``power_automate``
+                authority, or authority supplied in deterministic mode.
         """
-        if mode is not Mode.DETERMINISTIC:
-            raise ValueError("Live mode is not implemented")
+        if mode is Mode.DETERMINISTIC:
+            if live_authority is not None:
+                raise ValueError("Live authority is not accepted in deterministic mode")
+        else:
+            require_runtime_mode(mode, live_authority)
+            assert live_authority is not None
+            if live_authority.provider != "power_automate":
+                raise ValueError(
+                    "Live mode is not implemented without verified authority"
+                )
+        self._live = live_authority
         self._service = service
         self._action = action
         self._verify_stored = verify_stored
@@ -393,6 +422,13 @@ class ApprovedDispatcher:
                 span.set_attribute("track2.reason", verdict.reason.value)
                 span.set_status(Status(StatusCode.ERROR, verdict.reason.value))
                 return self._refuse(snapshot, verdict)
+            # S10-C3 live point 2: immediately before ``begin_dispatch``.
+            live = self._live_refusal(tenant_id)
+            if live is not None:
+                span.set_attribute("track2.outcome", "refused")
+                span.set_attribute("track2.reason", live.value)
+                span.set_status(Status(StatusCode.ERROR, live.value))
+                return self._refuse(snapshot, _Refusal(_Consequence.ESCALATE, live))
             started = self._begin(verdict)
             span.set_attribute("track2.outcome", "authorized" if started else "lost")
             if not started:
@@ -530,7 +566,26 @@ class ApprovedDispatcher:
                 and a.decision_id == decision.decision_id
             )
         )
+        # S10-C3 live point 1: after every S08/S09 check, before the verdict.
+        live = self._live_refusal(tenant)
+        if live is not None:
+            return _Refusal(_Consequence.ESCALATE, live)
         return _Verdict(current, decision, approval_ids, tuple(steps))
+
+    def _live_refusal(self, tenant: str) -> AuditReason | None:
+        """Re-verify the signed live authority for ``tenant`` (live mode only)."""
+        if self._live is None:
+            return None
+        gate = self._live.gate
+        if gate.tenant_id != tenant:
+            return AuditReason.LIVE_AUTHORIZATION_INVALID
+        try:
+            gate.check(self._live.provider)
+        except LiveAuthorizationInvalid:
+            return AuditReason.LIVE_AUTHORIZATION_INVALID
+        except Exception:  # noqa: BLE001 - verification faults fail closed.
+            return AuditReason.LIVE_AUTHORIZATION_INVALID
+        return None
 
     def _plan(
         self, snapshot: WorkflowSnapshot, decision: PolicyDecisionRecord
@@ -912,6 +967,17 @@ class ApprovedDispatcher:
             self._mark("after_claim")
             if not self._prepare_call(tenant, workflow, step, attempt):
                 return self._outcome(tenant, workflow, None)
+            # S10-C3 live point 3: immediately before the external attempt.
+            live = self._live_refusal(tenant)
+            if live is not None:
+                return self._fail_step(
+                    tenant,
+                    workflow,
+                    step,
+                    live,
+                    expected_status=StepStatus.IN_FLIGHT,
+                    attempts=attempt,
+                )
             with self._tracer.start_as_current_span(
                 "dispatch.step",
                 attributes=_attrs(
@@ -1125,6 +1191,7 @@ class ApprovedDispatcher:
                     not isinstance(receipt, DispatchReceipt)
                     or receipt.idempotency_key != planned.key
                     or receipt.status not in ("completed", "accepted")
+                    or (self._live is not None and receipt.status != "completed")
                 ):
                     result = ("permanent", AuditReason.PROVIDER_RESPONSE_INVALID, None)
                 else:
@@ -1275,7 +1342,13 @@ class ApprovedDispatcher:
                     retry_delay = self.policy.delay(attempt)
                 else:
                     final = reason or AuditReason.ADAPTER_ERROR
-                    if kind == "retryable" and attempt >= planned.binding.max_attempts:
+                    if (
+                        kind == "retryable"
+                        and planned.binding.receiver_idempotent
+                        and attempt >= planned.binding.max_attempts
+                    ):
+                        # Only a retry-capable binding can exhaust retries; a
+                        # non-idempotent (live) binding keeps the real reason.
                         final = AuditReason.RETRIES_EXHAUSTED
                     self._fail_in_tx(tx, current, stored, final, now)
         if late:
@@ -1361,8 +1434,10 @@ class ApprovedDispatcher:
         reason: AuditReason,
         *,
         expected_status: StepStatus,
+        attempts: int | None = None,
     ) -> DispatchOutcome:
         now = self._service.now()
+        expected_attempts = step.attempts if attempts is None else attempts
         with self._service.store.transaction() as tx:
             current = self._load(tx, tenant, workflow)
             stored = tx.dispatch_step(tenant, step.dispatch_key)
@@ -1370,7 +1445,7 @@ class ApprovedDispatcher:
                 current.state is WorkflowState.EXECUTING
                 and stored is not None
                 and stored.status == expected_status.value
-                and stored.attempts == step.attempts
+                and stored.attempts == expected_attempts
             ):
                 self._fail_in_tx(tx, current, stored, reason, now)
         return self._outcome(tenant, workflow, reason.value)

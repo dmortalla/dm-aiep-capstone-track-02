@@ -1312,7 +1312,9 @@ def test_existing_live_refusal_contracts_preserved(tmp_path: Path) -> None:
         compose_policy_runtime(tmp_path / "p.db", mode=Mode.LIVE)
     with pytest.raises(ValueError):
         compose_dispatch_runtime(tmp_path / "d.db", tmp_path / "l.db", mode=Mode.LIVE)
-    assert not (SRC / "adapters" / "live" / "power_automate_http.py").exists()
+    from track2.power_automate import LIVE_FLOW_ALLOWLIST  # S10-C3: ships empty
+
+    assert dict(LIVE_FLOW_ALLOWLIST) == {}
     assert {r.value for r in AuditReason if r.value.startswith("live_")} == {
         "live_authorization_invalid",
         "live_budget_exhausted",

@@ -118,6 +118,7 @@ from track2.power_automate import (
     FLOW_ALLOWLIST,
     SIMULATED_FLOW_TOKEN,
     FlowAllowlist,
+    LiveFlowAllowlist,
     PowerAutomateActionAdapter,
 )
 from track2.rag import (
@@ -145,6 +146,10 @@ from track2.workflow import (
 
 if TYPE_CHECKING:
     from track2.adapters.live.https_json import Opener
+    from track2.adapters.live.power_automate_http import (
+        HttpsFlowTransport,
+        ProcessCallCap,
+    )
     from track2.adapters.live.vertex_ai import VertexConfig
 
 
@@ -980,8 +985,9 @@ def compose_dispatch_runtime(
 
     DETERMINISTIC — SIMULATED POWER AUTOMATE — NOT A LIVE PROVIDER. The
     action adapter is the shared Power Automate adapter over the simulated
-    flow transport (its own durable ledger). No live transport exists in S09
-    (owner decision B2: S10); live mode is refused. The approval MAC key and
+    flow transport (its own durable ledger). Live mode is refused here; the
+    governed live path is ``compose_live_dispatch_runtime`` (S10-C3), which
+    needs server configuration and C1 authority. The approval MAC key and
     the simulated flow token come only from ``secrets`` (a fresh synthetic
     port by default). The dispatcher re-verifies S08 decisions and approvals
     through ``ApprovalService.verify_stored``, re-checks targets through the
@@ -1286,7 +1292,10 @@ def resolve_runtime_mode(
         tracer=tracer,
         meter=meter,
     )
-    if runtime.settings.providers == ("vertex_ai",) and _vertex_configured(settings):
+    if runtime.settings.providers in (
+        ("vertex_ai",),
+        ("power_automate", "vertex_ai"),
+    ) and _vertex_configured(settings):
         try:
             vertex_settings(settings)
         except LiveModeRefused as refused:
@@ -1297,6 +1306,10 @@ def resolve_runtime_mode(
         # S10-C2: a Vertex-only live runtime can be composed; the caller must
         # then use ``compose_live_orchestration_runtime``, which re-verifies
         # the authority and checks the credential before any provider call.
+        # S10-C3: with both providers (and the validated inventory verified
+        # above) the caller must use ``compose_live_dispatch_runtime``.
+        # A Power Automate-only runtime stays refused: a live runtime never
+        # composes the fixture model.
         return Mode.LIVE
     _audit_live_refusal(
         runtime.authority,
@@ -1475,6 +1488,53 @@ def compose_live_orchestration_runtime(
     if config.get("TRACK2_MODE") != Mode.LIVE.value:
         raise LiveModeRefused(LiveRefusal.CONFIG_INVALID.value)
     authority = compose_live_authority(config, clock=clock, tracer=tracer, meter=meter)
+    return _compose_live_orchestration(
+        database,
+        authority,
+        ("vertex_ai",),
+        config=config,
+        secrets=secrets,
+        clock=clock,
+        opener=opener,
+        corpus=corpus,
+        budgets=budgets,
+        tracer=tracer,
+        meter=meter,
+        checkpoint=checkpoint,
+        max_agent_steps=max_agent_steps,
+        max_workflow_tokens=max_workflow_tokens,
+        decision_policy=decision_policy,
+        inventory=None,
+    )
+
+
+def _compose_live_orchestration(
+    database: Path,
+    authority: LiveAuthorityRuntime,
+    providers: tuple[str, ...],
+    *,
+    config: Mapping[str, str],
+    secrets: SecretsPort,
+    clock: Clock,
+    opener: Opener | None,
+    corpus: Path,
+    budgets: Mapping[str, Mapping[str, object]] | None,
+    tracer: Tracer | None,
+    meter: Meter | None,
+    checkpoint: Callable[[str], None] | None,
+    max_agent_steps: int,
+    max_workflow_tokens: int,
+    decision_policy: DecisionPolicySource | None,
+    inventory: ResourceInventory | None,
+) -> LiveOrchestrationRuntime:
+    """Shared live Vertex orchestration composition (C2 behaviour, unchanged).
+
+    ``providers`` is the exact provider set the verified record and server
+    configuration must name (``("vertex_ai",)`` for the C2 runtime, both
+    providers for the C3 live dispatch runtime). ``inventory`` is the
+    validated live inventory for live dispatch, or ``None`` for the accepted
+    C2 runtime, which keeps the fixture inventory (it composes no dispatch).
+    """
     tenant = authority.settings.tenant_id
     try:
         from track2.adapters.live.gcp_credentials import (
@@ -1488,8 +1548,9 @@ def compose_live_orchestration_runtime(
             VertexEmbedding,
         )
 
-        if authority.settings.providers != ("vertex_ai",):
-            # Live Power Automate (and any combined runtime) is C3.
+        if authority.settings.providers != providers:
+            # A Power Automate runtime is composed only by
+            # ``compose_live_dispatch_runtime`` (S10-C3), with both providers.
             raise LiveModeRefused(LiveRefusal.ADAPTERS_UNAVAILABLE.value)
         settings = vertex_settings(config)
         credentials = AccessTokenSource(secrets)
@@ -1566,7 +1627,9 @@ def compose_live_orchestration_runtime(
     store = SqliteWorkflowStore(database)
     service = WorkflowService(store, mode=Mode.LIVE, clock=clock)
     rules = decision_policy if decision_policy is not None else FixtureDecisionPolicy()
-    shared_inventory = OverlayInventory(FixtureResourceInventory())
+    shared_inventory = OverlayInventory(
+        inventory if inventory is not None else FixtureResourceInventory()
+    )
     scope = OverlayScopePolicy(FixturePolicySource())
     participation = ParticipationOverlay()
     holder: list[ApprovalService] = []
@@ -1654,3 +1717,245 @@ def compose_live_orchestration_runtime(
         scope,
         participation,
     )
+
+
+# --- S10-C3: governed live Power Automate dispatch runtime (ADR-002, H.6) --------
+#
+# Live dispatch needs every live precondition at once: explicit server-side
+# ``TRACK2_MODE=live``; a signed record naming BOTH providers for this tenant
+# and run; a validated, signed inventory snapshot (it replaces the fixture
+# inventory for planning, policy, approvals, and dispatch target checks);
+# the live Vertex orchestration (no fixture model in a live runtime); the
+# reviewed, pinned live flow binding table (EMPTY in the shipped code, so
+# every live dispatch refuses ``flow_not_allowlisted`` with zero calls); and
+# the live HTTPS flow transport, which reserves one durable flow call per
+# physical attempt under a hard per-process cap. No simulator is composed and
+# live callbacks stay refused (no callback intake is bound).
+
+LIVE_FLOW_TIMEOUT_SECONDS = 20.0
+
+
+def fake_provider_model(scenarios: Path = S08_SCENARIOS) -> AgentModelPort:
+    """The scripted fixture agent model, for FAKE provider endpoints only.
+
+    Used by the S10 deterministic demonstration to answer fake Vertex
+    requests in-process. It is never composed into a live runtime.
+    """
+    return FixtureAgentModel(load_scenarios(scenarios))
+
+
+def fake_provider_embedder(dimension: int) -> EmbeddingPort:
+    """The hashed embedder, for FAKE provider endpoints only (see above)."""
+    return HashedEmbedder(dimension)
+
+
+def mapping_secrets(values: Mapping[str, str]) -> SecretsPort:
+    """A secrets port over an explicit server-side mapping (never loads .env)."""
+    return EnvironmentSecrets(values)
+
+
+def with_approval_key(values: Mapping[str, str], key: str) -> dict[str, str]:
+    """``values`` plus the approval MAC key under its reviewed secret name."""
+    return {**values, APPROVAL_MAC_KEY: key}
+
+
+@dataclass(frozen=True)
+class LiveDispatchRuntime:
+    """Live orchestration plus governed live Power Automate dispatch (mode=live).
+
+    ``callbacks`` is always ``None``: live callback intake stays refused, so a
+    live dispatch must end on a synchronous acknowledgement.
+    """
+
+    orchestration: LiveOrchestrationRuntime
+    dispatcher: ApprovedDispatcher
+    adapter: PowerAutomateActionAdapter
+    transport: HttpsFlowTransport
+    allowlist: LiveFlowAllowlist
+    callbacks: None = None
+
+    @property
+    def mode(self) -> Mode:
+        """Always ``Mode.LIVE``."""
+        return Mode.LIVE
+
+    @property
+    def security(self) -> SecurityRuntime:
+        """The S03 security core (API, operations, authorizer)."""
+        return self.orchestration.security
+
+    @property
+    def service(self) -> WorkflowService:
+        """The S04 workflow service."""
+        return self.orchestration.service
+
+    def close(self) -> None:
+        """Release model and tool worker pools."""
+        self.orchestration.close()
+
+
+def compose_live_dispatch_runtime(
+    database: Path,
+    *,
+    config: Mapping[str, str],
+    secrets: SecretsPort,
+    clock: Clock,
+    opener: Opener | None = None,
+    flow_opener: Opener | None = None,
+    live_allowlist: LiveFlowAllowlist | None = None,
+    flow_call_cap: ProcessCallCap | None = None,
+    corpus: Path = DEFAULT_CORPUS,
+    budgets: Mapping[str, Mapping[str, object]] | None = None,
+    tracer: Tracer | None = None,
+    meter: Meter | None = None,
+    checkpoint: Callable[[str], None] | None = None,
+    token_factory: Callable[[], str] | None = None,
+    decision_policy: DecisionPolicySource | None = None,
+) -> LiveDispatchRuntime:
+    """Compose the governed live dispatch runtime (the live dispatch path), or refuse.
+
+    The deterministic ``compose_dispatch_runtime`` keeps refusing
+    ``Mode.LIVE``: it has no server configuration or secrets to verify.
+
+    Args:
+        database: Workflow store path.
+        config: Server-side configuration only (never request or model data).
+        secrets: Server-side secrets port: approval MAC key, Vertex access
+            token, and ``PA_FLOW_URL__<alias>`` / ``PA_FLOW_TOKEN__<alias>``
+            per reviewed live binding (read per call).
+        clock: Trusted clock.
+        opener: Vertex HTTPS seam (synthetic verification only).
+        flow_opener: Power Automate HTTPS seam (synthetic verification only).
+        live_allowlist: Reviewed live binding table; defaults to the shipped,
+            EMPTY ``LIVE_FLOW_ALLOWLIST``. A code-level trusted composition
+            parameter, never configuration: tests and the deterministic
+            demonstration inject synthetic bindings here.
+        flow_call_cap: Per-process call allowance (shared default, max 5).
+        corpus: RAG corpus ingested with live embeddings.
+        budgets: Agent step budget overrides.
+        tracer: OpenTelemetry tracer (no exporter is configured).
+        meter: OpenTelemetry meter.
+        checkpoint: Interruption hook.
+        token_factory: Callback token source.
+        decision_policy: Policy rule source.
+
+    Raises:
+        LiveModeRefused: With a sanitized reason (audited when the control
+            store is usable). There is no deterministic substitute.
+    """
+    from track2.adapters.live.power_automate_http import (
+        PROCESS_FLOW_CALLS,
+        HttpsFlowTransport,
+    )
+
+    if config.get("TRACK2_MODE") != Mode.LIVE.value:
+        raise LiveModeRefused(LiveRefusal.CONFIG_INVALID.value)
+    authority = compose_live_authority(config, clock=clock, tracer=tracer, meter=meter)
+    tenant = authority.settings.tenant_id
+    providers = ("power_automate", "vertex_ai")
+    try:
+        if authority.settings.providers != providers:
+            raise LiveModeRefused(LiveRefusal.ADAPTERS_UNAVAILABLE.value)
+        if authority.inventory is None:
+            raise LiveModeRefused(LiveRefusal.INVENTORY_UNVALIDATED.value)
+        if flow_opener is None and (
+            live_allowlist is not None or flow_call_cap is not None
+        ):
+            raise LiveModeRefused(LiveRefusal.CONFIG_INVALID.value)
+        flows = live_allowlist if live_allowlist is not None else LiveFlowAllowlist()
+        if type(flows) is not LiveFlowAllowlist:
+            raise LiveModeRefused(LiveRefusal.CONFIG_INVALID.value)
+    except LiveModeRefused as refused:
+        _audit_live_refusal(authority.authority, tenant, refused.reason)
+        raise
+    orchestration = _compose_live_orchestration(
+        database,
+        authority,
+        providers,
+        config=config,
+        secrets=secrets,
+        clock=clock,
+        opener=opener,
+        corpus=corpus,
+        budgets=budgets,
+        tracer=tracer,
+        meter=meter,
+        checkpoint=checkpoint,
+        max_agent_steps=MAX_AGENT_STEPS_PER_RUN,
+        max_workflow_tokens=MAX_TOKENS_PER_WORKFLOW,
+        decision_policy=decision_policy,
+        inventory=authority.inventory,
+    )
+    live_authority = authority.authority
+
+    def provider_failure(reason: str) -> None:
+        live_authority.audit(
+            tenant_id=tenant, event="live_provider_failed", reason=reason
+        )
+
+    live_tracer = tracer if tracer is not None else trace.get_tracer("track2.live")
+    live_meter = meter if meter is not None else metrics.get_meter("track2.live")
+    try:
+        transport = HttpsFlowTransport(
+            flows,
+            secrets,
+            authority.gate,
+            opener=flow_opener,
+            call_cap=flow_call_cap if flow_call_cap is not None else PROCESS_FLOW_CALLS,
+            tracer=live_tracer,
+            calls=live_meter.create_counter(
+                "track2.live.provider.calls",
+                unit="{request}",
+                description="Live provider requests by operation and outcome",
+            ),
+            audit=provider_failure,
+        )
+    except ValueError:
+        orchestration.close()
+        _audit_live_refusal(live_authority, tenant, LiveRefusal.CONFIG_INVALID.value)
+        raise LiveModeRefused(LiveRefusal.CONFIG_INVALID.value) from None
+    service = orchestration.service
+    adapter = PowerAutomateActionAdapter(
+        transport, secrets, now=service.now, allowlist=flows, mode=Mode.LIVE.value
+    )
+    authorizer = orchestration.security.authorizer
+
+    def check_target(
+        tenant_id: str, target: str, version: int, target_type: str
+    ) -> str | None:
+        check = authorizer.check_policy_target(
+            tenant_id, target, expected_version=version
+        )
+        if not check.allowed or check.record is None:
+            return check.reason.value
+        if check.record.resource_type != target_type:
+            return "target_action_mismatch"
+        return None
+
+    try:
+        dispatcher = ApprovedDispatcher(
+            service,
+            adapter,
+            verify_stored=orchestration.approvals.verify_stored,
+            check_target=check_target,
+            mac=orchestration.signer.mac,
+            verify_mac=orchestration.signer.verify,
+            allowlist=flows,
+            mode=Mode.LIVE,
+            sleep=lambda seconds: None,
+            checkpoint=checkpoint,
+            token_factory=token_factory,
+            tracer=tracer,
+            meter=meter,
+            live_authority=LiveRuntimeAuthority(authority.gate, "power_automate"),
+        )
+    except ValueError:
+        orchestration.close()
+        _audit_live_refusal(
+            live_authority, tenant, LiveRefusal.ADAPTERS_UNAVAILABLE.value
+        )
+        raise LiveModeRefused(LiveRefusal.ADAPTERS_UNAVAILABLE.value) from None
+    live_authority.audit(
+        tenant_id=tenant, event="live_runtime_composed", reason="power_automate"
+    )
+    return LiveDispatchRuntime(orchestration, dispatcher, adapter, transport, flows)
