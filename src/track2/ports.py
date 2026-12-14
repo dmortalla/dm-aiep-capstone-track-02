@@ -681,6 +681,88 @@ class ActionPort(Protocol):
         ...
 
 
+# --- S11: independent read path (ADR-002 §5, ADR-003 decision 8) ----------------
+
+
+OBSERVATION_FIELDS = (
+    "tenant_id",
+    "target",
+    "source",
+    "observed_at",
+    "status",
+    "replicas",
+    "deployed_version",
+    "restart_generation",
+    "cache_epoch",
+    "generation",
+    "last_change_ref",
+)
+"""The exact fields of one target observation (CQ1 schema)."""
+
+
+@dataclass(frozen=True)
+class TargetObservation:
+    """One independent observation of a target's current state (S11, FR-07).
+
+    Untrusted data read through a path independent of the action adapter,
+    its receipts, and its callbacks. The application validates schema,
+    tenant and target identity, provenance, and freshness before using it,
+    and derives every expected value from its own authenticated records.
+
+    Attributes:
+        tenant_id: Tenant the observed target belongs to.
+        target: Observed target identifier.
+        source: Provenance identifier of the observation source.
+        observed_at: ISO-8601 time the observation was taken.
+        status: Health status (``healthy``, ``degraded``, or ``unknown``).
+        replicas: Current replica count.
+        deployed_version: Currently deployed version label.
+        restart_generation: Count of completed restarts.
+        cache_epoch: Count of completed cache clears.
+        generation: Count of physical state changes of the target.
+        last_change_ref: Dispatch reference of the last physical change.
+    """
+
+    tenant_id: str
+    target: str
+    source: str
+    observed_at: str
+    status: str
+    replicas: int
+    deployed_version: str
+    restart_generation: int
+    cache_epoch: int
+    generation: int
+    last_change_ref: str | None
+
+    def as_record(self) -> dict[str, object]:
+        """Canonical form (the exact ``OBSERVATION_FIELDS``)."""
+        return {name: getattr(self, name) for name in OBSERVATION_FIELDS}
+
+
+class ObservationUnavailable(Exception):
+    """The independent read path could not produce an observation.
+
+    ``reason`` is a sanitized code such as ``not_found`` or ``unavailable``.
+    """
+
+    def __init__(self, reason: str = "unavailable") -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class TargetStateReader(Protocol):
+    """Independent, read-only, tenant-scoped observation port (S11)."""
+
+    def observe(self, tenant_id: str, target: str) -> TargetObservation:
+        """Observe one target of one tenant now.
+
+        Raises:
+            ObservationUnavailable: Unknown, foreign, or unreadable target.
+        """
+        ...
+
+
 # --- S09: Power Automate flow transport port (ADR-002) ---------------------------
 
 

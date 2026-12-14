@@ -31,7 +31,7 @@
       ],
       "properties": {
         "schema": {"type": "string", "enum": ["track2.pa-dispatch.v1"]},
-        "dispatch_ref": {"type": "string", "pattern": "^dispatch-[0-9a-f]{64}$"},
+        "dispatch_ref": {"type": "string", "pattern": "^(dispatch|compensation)-[0-9a-f]{64}$"},
         "flow_id": {"type": "string"},
         "flow_version": {"type": "string"},
         "action": {"type": "string"},

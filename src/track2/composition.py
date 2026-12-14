@@ -12,7 +12,12 @@ from opentelemetry import metrics, trace
 from opentelemetry.metrics import Meter
 from opentelemetry.trace import Tracer
 
-from track2.action_dispatch import ApprovedDispatcher, CallbackIntake
+from track2.action_dispatch import (
+    ApprovedDispatcher,
+    BaselineReader,
+    CallbackIntake,
+    CompensationDispatcher,
+)
 from track2.adapters.action_simulator import SimulatedOutcome, SqliteActionSimulator
 from track2.adapters.deterministic import EnvironmentSecrets, FixtureModel
 from track2.adapters.fixture_lifecycle import DeterministicLifecycleFixture
@@ -21,6 +26,7 @@ from track2.adapters.fixture_mcp_server import (
     FIXTURE_SERVER_VERSION,
     FixtureMcpServer,
     FixtureMode,
+    StatusSource,
 )
 from track2.adapters.fixture_model import (
     DEFAULT_SCENARIOS,
@@ -55,6 +61,11 @@ from track2.adapters.knowledge_index import (
 from track2.adapters.power_automate_simulator import (
     FlowFault,
     SimulatedFlowTransport,
+)
+from track2.adapters.simulated_target_system import (
+    TARGET_SOURCE,
+    SimulatedTargetObserver,
+    SimulatedTargetSystem,
 )
 from track2.adapters.sqlite_live_control import SqliteLiveControlStore
 from track2.adapters.sqlite_store import SqliteWorkflowStore
@@ -137,6 +148,7 @@ from track2.tool_harness import (
     ToolSpec,
     ToolUnavailable,
 )
+from track2.verification import VerificationStage
 from track2.workflow import (
     LiveRuntimeAuthority,
     RetentionPolicy,
@@ -552,6 +564,7 @@ def build_tool_harness(
     timeout_seconds: float = 1.0,
     delay_seconds: float = 0.5,
     include_evidence_hashes: bool = False,
+    status_source: StatusSource | None = None,
 ) -> ToolRuntime:
     """Wire the deterministic tool harness (S06; DETERMINISTIC, no external MCP).
 
@@ -565,10 +578,15 @@ def build_tool_harness(
         timeout_seconds: Per-call timeout for every reviewed tool.
         delay_seconds: Response delay used by the ``slow`` fixture mode.
         include_evidence_hashes: Bind S07 citations to complete S05 evidence blocks.
+        status_source: S11 simulated target state for ``service_status``
+            (default: the server's static fixture table, unchanged).
     """
     token = credential if credential is not None else secret_tokens.token_urlsafe(24)
     server = FixtureMcpServer(
-        FixtureMode(mode), credential=token, delay_seconds=delay_seconds
+        FixtureMode(mode),
+        credential=token,
+        delay_seconds=delay_seconds,
+        status_source=status_source,
     )
     client = McpClient(
         OPS_SERVER_PIN, server, EnvironmentSecrets({OPS_MCP_CREDENTIAL: token})
@@ -685,6 +703,7 @@ def compose_orchestration_runtime(
     participation: WorkflowParticipationSource | None = None,
     scope_policy: PolicySource | None = None,
     approvals: Callable[[Authorizer, WorkflowService], ApprovalService] | None = None,
+    status_source: StatusSource | None = None,
 ) -> OrchestrationRuntime:
     """Wire the deterministic S07 orchestration runtime.
 
@@ -711,6 +730,7 @@ def compose_orchestration_runtime(
         participation: Participation source; defaults to the workflow service.
         scope_policy: Scope policy source; defaults to the S03 fixture policy.
         approvals: Builds the S08 approval service over the authorizer.
+        status_source: S11 simulated target state for ``service_status``.
 
     Raises:
         ValueError: If live mode is requested.
@@ -739,6 +759,7 @@ def compose_orchestration_runtime(
         knowledge=knowledge.service,
         credential=credential,
         include_evidence_hashes=True,
+        status_source=status_source,
     )
     scenarios_loaded = load_scenarios(scenarios)
     model = FixtureAgentModel(scenarios_loaded, slow_seconds=slow_seconds)
@@ -840,6 +861,7 @@ def compose_policy_runtime(
     checkpoint: Callable[[str], None] | None = None,
     clock: Clock | None = None,
     slow_seconds: float = 0.6,
+    status_source: StatusSource | None = None,
 ) -> PolicyRuntime:
     """Wire the deterministic S08 policy and approval runtime.
 
@@ -891,6 +913,7 @@ def compose_policy_runtime(
         participation=participation,
         scope_policy=scope,
         approvals=build_approvals,
+        status_source=status_source,
     )
     participation.bind(orchestration.service)
     stage = PolicyStage(
@@ -980,6 +1003,10 @@ def compose_dispatch_runtime(
     tracer: Tracer | None = None,
     meter: Meter | None = None,
     allowlist: FlowAllowlist | None = None,
+    status_source: StatusSource | None = None,
+    target_system: SimulatedTargetSystem | None = None,
+    baseline: BaselineReader | None = None,
+    scenario_budgets: Mapping[str, Mapping[str, object]] | None = None,
 ) -> DispatchRuntime:
     """Wire the deterministic S09 dispatch runtime over the S08 runtime.
 
@@ -992,6 +1019,13 @@ def compose_dispatch_runtime(
     port by default). The dispatcher re-verifies S08 decisions and approvals
     through ``ApprovalService.verify_stored``, re-checks targets through the
     S03 authorizer, and signs its authorization record with the S08 signer.
+
+    S11 (all optional, default absent so S09 and S10 behaviour is unchanged):
+    ``status_source`` routes the fixture ``service_status`` tool to the
+    simulated target system, ``target_system`` lets the simulated flow change
+    that state inside its ledger transaction, ``baseline`` makes the
+    dispatcher sign a pre-dispatch observation per step, and
+    ``scenario_budgets`` overrides agent budgets.
 
     Raises:
         ValueError: If live mode is requested or the MAC key is unusable.
@@ -1007,6 +1041,8 @@ def compose_dispatch_runtime(
         tracer=tracer,
         meter=meter,
         clock=clock,
+        status_source=status_source,
+        budgets=scenario_budgets,
     )
     flows = allowlist if allowlist is not None else FlowAllowlist()
     configured = port.get(SIMULATED_FLOW_TOKEN)
@@ -1015,7 +1051,9 @@ def compose_dispatch_runtime(
         if isinstance(configured, str)
         else {}
     )
-    transport = SimulatedFlowTransport(ledger, expected, faults)
+    transport = SimulatedFlowTransport(
+        ledger, expected, faults, target_system=target_system
+    )
     service = policy_runtime.service
     adapter = PowerAutomateActionAdapter(
         transport, port, now=service.now, allowlist=flows, mode=mode.value
@@ -1048,12 +1086,178 @@ def compose_dispatch_runtime(
         token_factory=token_factory,
         tracer=tracer,
         meter=meter,
+        baseline=baseline,
     )
     callbacks = CallbackIntake(service, mode=mode, tracer=tracer, meter=meter)
     policy_runtime.security.operations.bind_dispatch_status(callbacks.report)
     return DispatchRuntime(
         policy_runtime, dispatcher, callbacks, adapter, transport, port
     )
+
+
+# --- S11 verification, compensation, and recovery (deterministic only) -------------
+
+S11_SCENARIOS = DEFAULT_SCENARIOS.with_name("agent-scenarios-s11-v1.json")
+"""Versioned S11 scenario set (fixture model scripts)."""
+
+
+@dataclass(frozen=True)
+class LifecycleRuntime:
+    """The S09 runtime plus S11 verification, compensation, and recovery.
+
+    DETERMINISTIC — SIMULATED TARGET SYSTEM — NOT A LIVE PROVIDER.
+    """
+
+    dispatch_runtime: DispatchRuntime
+    target_system: SimulatedTargetSystem
+    observer: SimulatedTargetObserver
+    verification: VerificationStage
+    compensation: CompensationDispatcher
+
+    @property
+    def security(self) -> SecurityRuntime:
+        """The S03 security core (API, operations, authorizer)."""
+        return self.dispatch_runtime.security
+
+    @property
+    def service(self) -> WorkflowService:
+        """The S04 workflow service."""
+        return self.dispatch_runtime.service
+
+    @property
+    def policy_runtime(self) -> PolicyRuntime:
+        """The S08 policy runtime (policy stage, approvals, overlays)."""
+        return self.dispatch_runtime.policy_runtime
+
+    def recover(self) -> dict[str, int]:
+        """Restart recovery across every governed stage (REL-01, REL-06).
+
+        Order: S09 action dispatch, S11 verification and planning, S11
+        compensation dispatch, then verification of finished compensations.
+        Nothing is re-executed outside the idempotent, re-gated paths.
+        """
+        dispatched = self.dispatch_runtime.dispatcher.recover()
+        verified = self.verification.recover()
+        compensated = self.compensation.recover()
+        finished = self.verification.recover()
+        return {
+            "dispatch": len(dispatched),
+            "verification": len(verified),
+            "compensation": len(compensated),
+            "compensation_verification": len(finished),
+        }
+
+    def close(self) -> None:
+        """Release model and tool worker pools."""
+        self.dispatch_runtime.close()
+
+
+def compose_lifecycle_runtime(
+    database: Path,
+    ledger: Path,
+    *,
+    mode: Mode = Mode.DETERMINISTIC,
+    scenarios: Path = S11_SCENARIOS,
+    secrets: SecretsPort | None = None,
+    faults: Iterable[FlowFault | str] = (),
+    retry: RetryPolicy | None = None,
+    clock: Clock | None = None,
+    checkpoint: Callable[[str], None] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    token_factory: Callable[[], str] | None = None,
+    budgets: Mapping[str, Mapping[str, object]] | None = None,
+) -> LifecycleRuntime:
+    """Wire the complete deterministic S11 lifecycle over the S09 runtime.
+
+    DETERMINISTIC — SIMULATED TARGET SYSTEM — NOT A LIVE PROVIDER. The
+    simulated target system lives in the flow simulator's ledger file and is
+    changed only inside the flow's ledger transaction; the observer opens it
+    read-only (the independent read path). The fixture MCP ``service_status``
+    tool reads the same state for the Verification agent. The dispatcher
+    signs a pre-dispatch baseline per step. The verification stage, the
+    compensation policy (S08 engine with SEC-02 target checks), the S11
+    compensation approvals (through the existing API and operations), and the
+    compensation dispatcher share the S08 record signer.
+
+    Live mode is refused: live workflows stay at the accepted S10 boundary
+    (``VERIFYING``) until a separately approved live observation source and
+    live compensation exist.
+
+    Raises:
+        ValueError: If live mode is requested or the MAC key is unusable.
+    """
+    if mode is not Mode.DETERMINISTIC:
+        raise ValueError("S11 lifecycle is deterministic only")
+    now = clock if clock is not None else fixture_clock
+    target_system = SimulatedTargetSystem(ledger)
+    holder: list[VerificationStage] = []
+
+    def observe_now() -> str:
+        return now().astimezone(UTC).isoformat()
+
+    observer = SimulatedTargetObserver(ledger, observe_now)
+
+    def baseline(tenant: str, target: str) -> Mapping[str, object]:
+        return holder[0].baseline(tenant, target)
+
+    runtime = compose_dispatch_runtime(
+        database,
+        ledger,
+        mode=mode,
+        scenarios=scenarios,
+        secrets=secrets,
+        faults=faults,
+        retry=retry,
+        clock=now,
+        checkpoint=checkpoint,
+        sleep=sleep,
+        token_factory=token_factory,
+        status_source=observer.status,
+        target_system=target_system,
+        baseline=baseline,
+        scenario_budgets=budgets,
+    )
+    policy_runtime = runtime.policy_runtime
+    signer = policy_runtime.signer
+    stage = VerificationStage(
+        runtime.service,
+        observer,
+        verify_agent=policy_runtime.orchestration.orchestrator.verify,
+        compensation_policy=policy_runtime.policy.decide_compensation,
+        mac=signer.mac,
+        verify_mac=signer.verify,
+        expected_source=TARGET_SOURCE,
+        mode=mode,
+    )
+    holder.append(stage)
+    authorizer = policy_runtime.security.authorizer
+
+    def check_target(
+        tenant: str, target: str, version: int, target_type: str
+    ) -> str | None:
+        check = authorizer.check_policy_target(tenant, target, expected_version=version)
+        if not check.allowed or check.record is None:
+            return check.reason.value
+        if check.record.resource_type != target_type:
+            return "target_action_mismatch"
+        return None
+
+    compensation = CompensationDispatcher(
+        runtime.service,
+        runtime.adapter,
+        verify_compensation=policy_runtime.approvals.verify_compensation_stored,
+        check_target=check_target,
+        reconcile=stage.reconcile_step,
+        mac=signer.mac,
+        verify_mac=signer.verify,
+        allowlist=runtime.adapter.allowlist,
+        mode=mode,
+        policy=retry,
+        sleep=sleep if sleep is not None else (lambda seconds: None),
+        checkpoint=checkpoint,
+        token_factory=token_factory,
+    )
+    return LifecycleRuntime(runtime, target_system, observer, stage, compensation)
 
 
 # --- S10-C1: live authority gate (DM-02, SCN-08) ---------------------------------

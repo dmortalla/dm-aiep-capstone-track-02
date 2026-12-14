@@ -28,8 +28,18 @@ transaction (``WorkflowService.apply_approval``):
 Stored records are evidence, never authority: approval authority is always
 re-established by current application checks. There is no method reachable
 from agents, tools, MCP, or callbacks, and no automated pre-approval (Q-04).
+
+S11 compensation approvals (REL-06, FR-05) use the same eligibility, the
+same S03 authorizer checks, and the same record format, bound to the
+workflow's **compensation** decision: the plan kind is set by the server,
+only approvals of that exact decision are visible or counted, so an action
+approval never authorizes a compensation plan. The original action approver
+may approve the compensation separately while still eligible. A grant moves
+the workflow to ``COMPENSATING``; a rejection, expiry, or integrity failure
+escalates; nothing here dispatches.
 """
 
+import json
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -53,6 +63,7 @@ from track2.policy import (
 from track2.ports import StoreCorrupted, StoreUnavailable
 from track2.workflow import (
     APPROVAL_RECORD_TYPE,
+    COMPENSATION_PLAN_RECORD_TYPE,
     MAX_BINDING_STEPS,
     Actor,
     ApprovalContext,
@@ -74,6 +85,7 @@ from track2.workflow import (
     WorkflowSnapshot,
     WorkflowState,
     approval_id_for,
+    canonical_json,
     require_runtime_mode,
 )
 
@@ -312,6 +324,231 @@ class ApprovalService:
             finally:
                 self._record(outcome, reason, start)
 
+    def decide_compensation(
+        self,
+        approver: Actor,
+        tenant_id: str,
+        workflow_id: str,
+        request: ApprovalRequest,
+        idempotency: IdempotencyRequest,
+    ) -> MutationResult:
+        """Evaluate one authorized human's compensation approval (S11, REL-06).
+
+        The plan kind is forced to ``compensation`` here (never client
+        supplied), so an action-plan binding mismatches. Only approvals of
+        the compensation decision are evaluated or counted.
+
+        Raises:
+            ApprovalRefused: Refused and audited (the workflow may have
+                escalated as a consequence).
+            WorkflowNotFound, IdempotencyConflict, EventNotPermitted.
+            StoreUnavailable: On persistent contention or store failure.
+        """
+        bound = replace(request, plan_kind=PlanKind.COMPENSATION)
+        start = self._monotonic()
+        attributes = {
+            "track2.workflow.id": workflow_id,
+            "track2.tenant.id": tenant_id,
+            "track2.mode": self._mode.value,
+        }
+        with self._tracer.start_as_current_span(
+            "approval.compensation_decide",
+            attributes=telemetry_attributes(attributes),
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
+            outcome, reason = "error", "none"
+            try:
+                for _ in range(MAX_CONTENTION_RETRIES):
+                    try:
+                        eligibility = self._eligibility(
+                            tenant_id, workflow_id, approver.actor_id
+                        )
+                        result = self._workflows.apply_compensation_approval(
+                            approver,
+                            tenant_id,
+                            workflow_id,
+                            idempotency,
+                            partial(
+                                self._evaluate_compensation,
+                                approver=approver,
+                                request=bound,
+                                eligibility=eligibility,
+                            ),
+                        )
+                    except _Retry:
+                        continue
+                    except StoreCorrupted:
+                        self._quarantine_compensation(tenant_id, workflow_id)
+                        raise ApprovalRefused(
+                            AuditReason.APPROVAL_INTEGRITY_FAILED
+                        ) from None
+                    view = result.payload.get("approval")
+                    if isinstance(view, Mapping):
+                        outcome = str(view.get("outcome", "recorded"))
+                    if result.replayed:
+                        outcome = "replayed"
+                    span.set_attribute("track2.outcome", outcome)
+                    return result
+                raise StoreUnavailable("Approval contention")
+            except ApprovalRefused as refused:
+                outcome, reason = "refused", refused.reason.value
+                span.set_attribute("track2.outcome", outcome)
+                span.set_attribute("track2.reason", reason)
+                span.set_status(Status(StatusCode.ERROR, reason))
+                raise
+            except Exception:
+                span.set_status(Status(StatusCode.ERROR, "approval_error"))
+                raise
+            finally:
+                self._record(outcome, reason, start)
+
+    def verify_compensation_stored(
+        self, tenant_id: str, workflow_id: str
+    ) -> AuditReason | None:
+        """Re-verify the compensation decision and its approvals now (S11).
+
+        Injected into the compensation dispatcher. Only approvals bound to
+        the compensation decision count; each must verify (MAC, exact
+        binding) and its approver must still hold authority. In
+        ``COMPENSATING`` the distinct approvers must reach the required count.
+        Policy versions must be unchanged. Target ownership, scope, freshness,
+        version, and type are the dispatcher's own SEC-02 pre-compensation
+        dispatch check (one explicit, typed check at that boundary).
+        """
+        snapshot, decision = self._workflows.compensation_decision(
+            tenant_id, workflow_id
+        )
+        if (
+            decision is None
+            or decision.plan_kind is not PlanKind.COMPENSATION
+            or decision.outcome is not PolicyOutcome.APPROVAL_REQUIRED
+            or not self._signer.verify_decision(decision)
+        ):
+            return AuditReason.DECISION_INTEGRITY_FAILED
+        approvals = [
+            a
+            for a in self._workflows.approvals(tenant_id, workflow_id)
+            if a.decision_id == decision.decision_id
+        ]
+        eligibility = {
+            a.approver_id: self._authorizer.check_recorded_approver(
+                tenant_id, workflow_id, a.approver_id
+            )
+            for a in approvals
+        }
+        problem = self._verify_records(decision, approvals, eligibility)
+        if problem is not None:
+            return problem
+        if snapshot.state is WorkflowState.COMPENSATING:
+            approvers = {a.approver_id for a in approvals}
+            if len(approvers) < max(1, decision.required_approvals):
+                return AuditReason.APPROVAL_INTEGRITY_FAILED
+        try:
+            rules = self._rules.load(snapshot.tenant_id)
+        except Exception:  # noqa: BLE001 - unavailable rules are drift.
+            rules = None
+        if (
+            not isinstance(rules, TenantDecisionRules)
+            or rules.version != decision.decision_policy_version
+            or self._authorizer.scope_policy_version() != decision.scope_policy_version
+        ):
+            return AuditReason.APPROVAL_POLICY_CHANGED
+        return None
+
+    def expire_compensation_due(self) -> tuple[WorkflowSnapshot, ...]:
+        """Escalate every compensation request or undispatched approval past expiry.
+
+        A workflow whose compensation decision fails verification escalates.
+        """
+        changed: list[WorkflowSnapshot] = []
+        rows = self._workflows.store.workflows_in_states(
+            [
+                WorkflowState.AWAITING_COMPENSATION_APPROVAL.value,
+                WorkflowState.COMPENSATING.value,
+            ]
+        )
+        for row in rows:
+            try:
+                _, decision = self._workflows.compensation_decision(
+                    row.tenant_id, row.workflow_id
+                )
+            except StoreCorrupted:
+                updated = self._quarantine_compensation(row.tenant_id, row.workflow_id)
+            else:
+                if decision is None or not self._signer.verify_decision(decision):
+                    updated = self._workflows.invalidate_compensation_approval(
+                        row.tenant_id,
+                        row.workflow_id,
+                        AuditReason.DECISION_INTEGRITY_FAILED,
+                    )
+                else:
+                    updated = self._workflows.expire_compensation_approval(
+                        row.tenant_id, row.workflow_id, decision.decision_id
+                    )
+            if updated is not None:
+                changed.append(updated)
+        return tuple(changed)
+
+    def compensation_request_view(
+        self, tenant_id: str, workflow_id: str
+    ) -> dict[str, object]:
+        """What an approver sees before deciding a compensation (S11).
+
+        The exact binding to echo back, each step's parameters for display
+        (from the signed compensation plan record), which action step each
+        compensates, the expiry, and the count. The MAC is never shown.
+
+        Raises:
+            ApprovalRefused: ``approval_not_pending`` without a compensation
+                decision that requires approval.
+        """
+        snapshot, decision = self._workflows.compensation_decision(
+            tenant_id, workflow_id
+        )
+        if decision is None or decision.outcome is not PolicyOutcome.APPROVAL_REQUIRED:
+            raise ApprovalRefused(AuditReason.APPROVAL_NOT_PENDING)
+        approvals = [
+            a
+            for a in self._workflows.approvals(tenant_id, workflow_id)
+            if a.decision_id == decision.decision_id
+        ]
+        plan = self._compensation_plan(tenant_id, workflow_id, decision)
+        steps = plan.get("steps") if plan is not None else None
+        details = (
+            {
+                str(step["step_id"]): {
+                    "parameters": step["parameters"],
+                    "compensates_step_id": step["compensates_step_id"],
+                }
+                for step in steps
+                if isinstance(step, Mapping)
+            }
+            if isinstance(steps, list)
+            else {}
+        )
+        return {
+            "workflow": snapshot.as_view(),
+            "compensation_request": {
+                "decision_id": decision.decision_id,
+                "plan_kind": decision.plan_kind.value,
+                "plan_hash": decision.plan_hash,
+                "workflow_version": decision.plan_version,
+                "steps": [step.binding().as_record() for step in decision.steps],
+                "step_details": details,
+                "step_risk": {s.step_id: s.risk_class for s in decision.steps},
+                "plan_risk": decision.plan_risk,
+                "required_approvals": decision.required_approvals,
+                "approver_role": decision.approver_role,
+                "expires_at": decision.expires_at,
+                "scope_policy_version": decision.scope_policy_version,
+                "decision_policy_version": decision.decision_policy_version,
+                "approvals_recorded": len(approvals),
+                "integrity_verified": self._signer.verify_decision(decision)
+                and plan is not None,
+            },
+        }
+
     def record_refused_attempt(self, reason: AuditReason) -> None:
         """Count an attempt the authorizer refused before evaluation."""
         self._attempts.add(
@@ -454,6 +691,44 @@ class ApprovalService:
         )
 
     # --- internals ----------------------------------------------------------------
+
+    def _compensation_plan(
+        self, tenant_id: str, workflow_id: str, decision: PolicyDecisionRecord
+    ) -> Mapping[str, object] | None:
+        """The signed compensation plan the decision binds, or ``None``."""
+        records = [
+            r
+            for r in self._workflows.store.dispatch_records(tenant_id, workflow_id)
+            if r.kind == "compensation_plan"
+        ]
+        if len(records) != 1 or records[0].binding_json is None:
+            return None
+        try:
+            fields = json.loads(records[0].binding_json)
+        except ValueError:
+            return None
+        if (
+            not isinstance(fields, dict)
+            or canonical_json(fields) != records[0].binding_json
+            or fields.get("plan_hash") != decision.plan_hash
+            or records[0].record_mac is None
+            or not self._signer.verify(
+                COMPENSATION_PLAN_RECORD_TYPE, fields, records[0].record_mac
+            )
+        ):
+            return None
+        return fields
+
+    def _quarantine_compensation(
+        self, tenant_id: str, workflow_id: str
+    ) -> WorkflowSnapshot | None:
+        """Escalate a pending compensation whose records are corrupt."""
+        try:
+            return self._workflows.invalidate_compensation_approval(
+                tenant_id, workflow_id, AuditReason.APPROVAL_INTEGRITY_FAILED
+            )
+        except StoreCorrupted:
+            return None
 
     def _quarantine(self, tenant_id: str, workflow_id: str) -> WorkflowSnapshot | None:
         """Escalate a pending or approved workflow whose records are corrupt."""
@@ -599,6 +874,118 @@ class ApprovalService:
             record,
             None,
             WorkflowEvent.APPROVAL_GRANTED if granted else None,
+            None,
+            "granted" if granted else "recorded",
+            count,
+            required,
+        )
+
+    def _evaluate_compensation(
+        self,
+        context: ApprovalContext,
+        approver: Actor,
+        request: ApprovalRequest,
+        eligibility: Mapping[str, Reason],
+    ) -> ApprovalVerdict:
+        """The compensation counterpart of ``_evaluate`` (S11)."""
+        snapshot, decision, approvals = (
+            context.snapshot,
+            context.decision,
+            context.approvals,
+        )
+        approving = {
+            a.approver_id for a in approvals if a.decision is ApprovalDecision.APPROVE
+        }
+        required = decision.required_approvals if decision is not None else 0
+
+        def refuse(
+            reason: AuditReason, consequence: AuditReason | None = None
+        ) -> ApprovalVerdict:
+            return ApprovalVerdict(
+                None,
+                reason,
+                WorkflowEvent.ESCALATE if consequence is not None else None,
+                consequence,
+                "refused",
+                len(approving),
+                required,
+            )
+
+        if snapshot.state is not WorkflowState.AWAITING_COMPENSATION_APPROVAL:
+            return refuse(AuditReason.APPROVAL_NOT_PENDING)
+        if (
+            decision is None
+            or decision.plan_kind is not PlanKind.COMPENSATION
+            or decision.outcome is not PolicyOutcome.APPROVAL_REQUIRED
+            or decision.expires_at is None
+            or not self._signer.verify_decision(decision)
+        ):
+            return refuse(
+                AuditReason.DECISION_INTEGRITY_FAILED,
+                AuditReason.DECISION_INTEGRITY_FAILED,
+            )
+        if datetime.fromisoformat(context.now) >= datetime.fromisoformat(
+            decision.expires_at
+        ):
+            return refuse(
+                AuditReason.APPROVAL_EXPIRED, AuditReason.COMPENSATION_APPROVAL_EXPIRED
+            )
+        if binding_mismatch(decision, request):
+            return refuse(AuditReason.APPROVAL_BINDING_MISMATCH)
+        if any(a.approver_id == approver.actor_id for a in approvals):
+            return refuse(AuditReason.APPROVAL_DUPLICATE)
+        if any(a.approver_id not in eligibility for a in approvals):
+            raise _Retry()
+        if eligibility.get(approver.actor_id) is not Reason.ALLOWED:
+            return refuse(AuditReason.APPROVER_INELIGIBLE)
+        problem = self._verify_records(decision, approvals, eligibility)
+        if problem is None:
+            problem = self._drift(snapshot, decision)
+        if problem is not None:
+            return refuse(problem, problem)
+        assert decision.scope_policy_version is not None
+        assert decision.decision_policy_version is not None
+        unsigned = ApprovalRecord(
+            approval_seq=1,  # Placeholder; the store assigns the sequence.
+            approval_id=approval_id_for(decision.decision_id, approver.actor_id),
+            tenant_id=snapshot.tenant_id,
+            workflow_id=snapshot.workflow_id,
+            decision_id=decision.decision_id,
+            plan_kind=PlanKind.COMPENSATION,
+            plan_hash=decision.plan_hash,
+            plan_version=decision.plan_version,
+            steps=decision.binding(),
+            approver_id=approver.actor_id,
+            decision=request.decision,
+            expires_at=decision.expires_at,
+            scope_policy_version=decision.scope_policy_version,
+            decision_policy_version=decision.decision_policy_version,
+            recorded_at=context.now,
+            approval_mac="0" * 64,
+            mode=self._mode,
+        )
+        record = replace(
+            unsigned,
+            approval_mac=self._signer.mac(
+                APPROVAL_RECORD_TYPE, unsigned.signed_fields()
+            ),
+        )
+        if request.decision is ApprovalDecision.REJECT:
+            return ApprovalVerdict(
+                record,
+                None,
+                WorkflowEvent.ESCALATE,
+                AuditReason.COMPENSATION_REJECTED,
+                "rejected",
+                len(approving),
+                required,
+            )
+        count = len(approving | {approver.actor_id})
+        granted = count >= required >= 1
+        return ApprovalVerdict(
+            record,
+            None,
+            WorkflowEvent.COMPENSATION_APPROVED if granted else None,
             None,
             "granted" if granted else "recorded",
             count,

@@ -36,8 +36,21 @@ Who may apply which lifecycle event is explicit:
   ``approval_required`` decision, and the S04 ``SYSTEM_ACTOR`` can never start
   dispatch of a workflow that has any policy decision (governed workflows).
 
-The policy, approval, and dispatch actors are usable only through their
-dedicated service methods, never through ``apply_event`` or ``escalate``. Agents, LLM
+* The S11 verification actor (``VERIFICATION_ACTOR``, exactly one identity)
+  applies only ``VERIFICATION_PASSED``, ``VERIFICATION_FAILED``,
+  ``COMPENSATION_REQUIRED``, ``COMPENSATION_VERIFIED``, and ``ESCALATE``,
+  each atomically with the signed verification evidence (or the compensation
+  decision) that justifies it.
+* The S11 compensation approval actor (``COMPENSATION_APPROVAL_ACTOR``)
+  applies only ``COMPENSATION_APPROVED`` and ``ESCALATE``, in the same
+  transaction as a verified human's compensation approval record.
+* On a governed workflow (one with any policy decision) the five S11 events
+  are accepted only from those two actors: a fixture, system, human, or any
+  other actor is refused and audited (S11 G2, as S09 did for dispatch).
+
+The policy, approval, dispatch, verification, and compensation approval
+actors are usable only through their dedicated service methods, never
+through ``apply_event`` or ``escalate``. Agents, LLM
 output, tools, callbacks, and adapter responses have no path to change
 workflow state; agent output is application-validated data only.
 """
@@ -58,6 +71,7 @@ from track2.ports import (
     AgentStepRow,
     ApprovalRow,
     AuditEventRow,
+    DispatchRecordRow,
     IdempotencyRow,
     LiveAuthorizationInvalid,
     PolicyDecisionRow,
@@ -210,6 +224,8 @@ class ActorKind(StrEnum):
     POLICY = "policy"
     APPROVAL = "approval"
     DISPATCH = "dispatch"
+    VERIFICATION = "verification"
+    COMPENSATION_APPROVAL = "compensation_approval"
 
 
 _DISPATCH_EVENTS = frozenset(
@@ -219,6 +235,17 @@ _DISPATCH_EVENTS = frozenset(
         WorkflowEvent.DISPATCH_FAILED,
     }
 )
+
+S11_EVENTS = frozenset(
+    {
+        WorkflowEvent.VERIFICATION_PASSED,
+        WorkflowEvent.VERIFICATION_FAILED,
+        WorkflowEvent.COMPENSATION_REQUIRED,
+        WorkflowEvent.COMPENSATION_APPROVED,
+        WorkflowEvent.COMPENSATION_VERIFIED,
+    }
+)
+"""The verification and compensation events (S11 governance, G2)."""
 
 EVENT_PERMISSIONS: Mapping[ActorKind, frozenset[WorkflowEvent]] = MappingProxyType(
     {
@@ -253,6 +280,18 @@ EVENT_PERMISSIONS: Mapping[ActorKind, frozenset[WorkflowEvent]] = MappingProxyTy
             }
         ),
         ActorKind.DISPATCH: _DISPATCH_EVENTS | {WorkflowEvent.ESCALATE},
+        ActorKind.VERIFICATION: frozenset(
+            {
+                WorkflowEvent.VERIFICATION_PASSED,
+                WorkflowEvent.VERIFICATION_FAILED,
+                WorkflowEvent.COMPENSATION_REQUIRED,
+                WorkflowEvent.COMPENSATION_VERIFIED,
+                WorkflowEvent.ESCALATE,
+            }
+        ),
+        ActorKind.COMPENSATION_APPROVAL: frozenset(
+            {WorkflowEvent.COMPENSATION_APPROVED, WorkflowEvent.ESCALATE}
+        ),
     }
 )
 """Which actor kinds may apply which events. Fixture events also need the
@@ -282,7 +321,24 @@ only after a verified human decision. It holds no human authority itself."""
 DISPATCH_ACTOR = Actor(ActorKind.DISPATCH, "dispatch-service")
 """The single S09 dispatch actor (A2): dispatch events and escalation only,
 applied only through ``dispatch_transition`` after the dispatch gate."""
-_DEDICATED_KINDS = frozenset({ActorKind.POLICY, ActorKind.APPROVAL, ActorKind.DISPATCH})
+VERIFICATION_ACTOR = Actor(ActorKind.VERIFICATION, "verification-service")
+"""The single S11 verification actor: verification and compensation outcome
+events only, each with the signed evidence or decision that justifies it."""
+COMPENSATION_APPROVAL_ACTOR = Actor(
+    ActorKind.COMPENSATION_APPROVAL, "compensation-approval-service"
+)
+"""The single S11 compensation approval actor: ``COMPENSATION_APPROVED`` and
+escalation only, applied only after a verified human's compensation decision."""
+_DEDICATED_KINDS = frozenset(
+    {
+        ActorKind.POLICY,
+        ActorKind.APPROVAL,
+        ActorKind.DISPATCH,
+        ActorKind.VERIFICATION,
+        ActorKind.COMPENSATION_APPROVAL,
+    }
+)
+_S11_KINDS = frozenset({ActorKind.VERIFICATION, ActorKind.COMPENSATION_APPROVAL})
 
 
 class AuditEventType(StrEnum):
@@ -308,6 +364,9 @@ class AuditEventType(StrEnum):
     DISPATCH_LATE_RESULT = "dispatch_late_result"
     CALLBACK_ACCEPTED = "callback_accepted"
     CALLBACK_REFUSED = "callback_refused"
+    # S11 verification and compensation.
+    VERIFICATION_RECORDED = "verification_recorded"
+    COMPENSATION_PLAN_RECORDED = "compensation_plan_recorded"
 
 
 class AuditReason(StrEnum):
@@ -390,6 +449,22 @@ class AuditReason(StrEnum):
     LIVE_PROVIDER_FAILED = "live_provider_failed"
     LIVE_INVENTORY_UNVALIDATED = "live_inventory_unvalidated"
     LIVE_MODE_REFUSED = "live_mode_refused"
+    # S11 verification, compensation, and recovery.
+    VERIFICATION_CHECK_FAILED = "verification_check_failed"
+    VERIFICATION_OBSERVATION_UNAVAILABLE = "verification_observation_unavailable"
+    VERIFICATION_OBSERVATION_INVALID = "verification_observation_invalid"
+    VERIFICATION_AGENT_DISAGREED = "verification_agent_disagreed"
+    VERIFICATION_RECORD_INVALID = "verification_record_invalid"
+    BASELINE_UNAVAILABLE = "baseline_unavailable"
+    BASELINE_INVALID = "baseline_invalid"
+    COMPENSATION_ESCALATE_ONLY = "compensation_escalate_only"
+    COMPENSATION_PLAN_INVALID = "compensation_plan_invalid"
+    COMPENSATION_STATE_CONFLICT = "compensation_state_conflict"
+    COMPENSATION_REJECTED = "compensation_rejected"
+    COMPENSATION_APPROVAL_EXPIRED = "compensation_approval_expired"
+    COMPENSATION_NOT_APPROVED = "compensation_not_approved"
+    COMPENSATION_SYNC_REQUIRED = "compensation_sync_required"
+    COMPENSATION_VERIFICATION_FAILED = "compensation_verification_failed"
 
 
 AGENT_FAILURE_REASONS = frozenset(
@@ -1015,6 +1090,16 @@ class ApprovalDecision(StrEnum):
 
 DECISION_RECORD_TYPE = "track2.policy-decision.v1"
 APPROVAL_RECORD_TYPE = "track2.approval.v1"
+BASELINE_RECORD_TYPE = "track2.target-baseline.v1"
+"""S11: the signed pre-dispatch observation of one action step's target."""
+COMPENSATION_PLAN_RECORD_TYPE = "track2.compensation-plan.v1"
+"""S11: the signed compensation plan (steps with parameters) a decision binds."""
+VERIFICATION_RECORD_TYPE = "track2.verification-result.v1"
+"""S11: the signed result of one verification phase."""
+S11_RECORD_KINDS = frozenset(
+    {"baseline_observed", "compensation_plan", "verification_result"}
+)
+"""Dispatch-record kinds S11 writes outside the dispatch attempt machinery."""
 APPROVER_ROLE = "approver"
 MAX_REQUIRED_APPROVALS = 3
 MAX_BINDING_STEPS = 5
@@ -1833,6 +1918,10 @@ class WorkflowService:
             return None, WorkflowNotFound()
         current = snapshot_from_row(row)
         reason = self._refusal(current, actor, event, expected_version)
+        if reason is None and self._s11_ungoverned(tx, current, actor, event):
+            # S11 G2: a governed workflow's verification and compensation
+            # events come only from the dedicated S11 actors (audited refusal).
+            reason = AuditReason.EVENT_NOT_PERMITTED
         if reason is not None:
             self._audit(
                 tx,
@@ -1899,6 +1988,8 @@ class WorkflowService:
             raise InvalidTransition()
         if event in _DISPATCH_EVENTS:
             self._check_dispatch_governance(tx, current, actor, event)
+        if self._s11_ungoverned(tx, current, actor, event):
+            raise EventNotPermitted()
         if not tx.compare_and_set(
             current.tenant_id,
             current.workflow_id,
@@ -1974,6 +2065,20 @@ class WorkflowService:
             steps = tx.dispatch_steps_for(tenant, workflow)
             if not steps or any(row.status != "completed" for row in steps):
                 raise EventNotPermitted()
+
+    @staticmethod
+    def _s11_ungoverned(
+        tx: WorkflowTransaction,
+        current: WorkflowSnapshot,
+        actor: Actor,
+        event: WorkflowEvent,
+    ) -> bool:
+        """True if a non-S11 actor applies an S11 event to a governed workflow."""
+        return (
+            event in S11_EVENTS
+            and actor.kind not in _S11_KINDS
+            and bool(tx.policy_decisions_for(current.tenant_id, current.workflow_id))
+        )
 
     def dispatch_transition(
         self,
@@ -2745,6 +2850,521 @@ class WorkflowService:
             raise WorkflowError("invalid_agent_step") from None
         return row
 
+    # --- S11 verification and compensation (dedicated S11 actors only) -------
+
+    def compensation_decision(
+        self, tenant_id: str, workflow_id: str
+    ) -> tuple[WorkflowSnapshot, PolicyDecisionRecord | None]:
+        """Return the workflow and its (single) compensation-plan decision."""
+        with self.store.transaction() as tx:
+            current = self._locked(tx, tenant_id, workflow_id)
+            decision = self._compensation_decision_for(
+                self._decisions(
+                    tenant_id,
+                    workflow_id,
+                    tx.policy_decisions_for(tenant_id, workflow_id),
+                )
+            )
+        return current, decision
+
+    def complete_verification(
+        self,
+        tenant_id: str,
+        workflow_id: str,
+        expected_version: int,
+        *,
+        phase: PlanKind,
+        event: WorkflowEvent,
+        reason: AuditReason | None,
+        agent_steps: Sequence[AgentStepDraft],
+        evidence: Sequence[DispatchRecordRow],
+    ) -> WorkflowSnapshot:
+        """Record one verification phase and its consequence atomically (FR-07).
+
+        ``phase`` is ``ACTION`` (from ``VERIFYING``: passed, failed, or
+        escalate) or ``COMPENSATION`` (from ``COMPENSATING``: compensation
+        verified or escalate). The Verification agent steps, the signed
+        verification evidence, the audit events, and the version-checked
+        transition commit together as ``VERIFICATION_ACTOR`` or not at all.
+        ``VERIFICATION_PASSED`` and ``COMPENSATION_VERIFIED`` additionally
+        need every dispatch step of the phase completed (store facts).
+
+        Raises:
+            WorkflowNotFound, VersionConflict, InvalidTransition,
+            EventNotPermitted: Nothing is written.
+            WorkflowError: If the drafts, evidence, or reason are inconsistent.
+        """
+        allowed = _PHASE_EVENTS.get(phase)
+        success = event in (
+            WorkflowEvent.VERIFICATION_PASSED,
+            WorkflowEvent.COMPENSATION_VERIFIED,
+        )
+        if (
+            allowed is None
+            or event not in allowed
+            or success != (reason is None)
+            or (reason is not None and reason not in _VERIFICATION_REASONS)
+            or any(
+                d.agent_role != "verification" or d.plan_hash is not None
+                for d in agent_steps
+            )
+            or not evidence
+            or any(
+                not isinstance(row, DispatchRecordRow)
+                or row.kind != "verification_result"
+                or row.tenant_id != tenant_id
+                or row.workflow_id != workflow_id
+                or row.dispatch_key is not None
+                or row.binding_json is None
+                or row.record_mac is None
+                or row.mode != self._mode.value
+                for row in evidence
+            )
+        ):
+            raise WorkflowError("invalid_verification")
+        rows = [self._agent_row(tenant_id, workflow_id, d, None) for d in agent_steps]
+        state = (
+            WorkflowState.VERIFYING
+            if phase is PlanKind.ACTION
+            else WorkflowState.COMPENSATING
+        )
+        now = self._now()
+        with self.store.transaction() as tx:
+            current = self._locked(tx, tenant_id, workflow_id)
+            refusal = self._refusal(
+                current, VERIFICATION_ACTOR, event, expected_version, dedicated=True
+            )
+            if refusal is not None:
+                raise _REFUSALS[refusal]()
+            if current.state is not state or not tx.policy_decisions_for(
+                tenant_id, workflow_id
+            ):
+                raise InvalidTransition()
+            if success:
+                kind = phase.value
+                steps = [
+                    s
+                    for s in tx.dispatch_steps_for(tenant_id, workflow_id)
+                    if s.plan_kind == kind
+                ]
+                if not steps or any(s.status != "completed" for s in steps):
+                    raise InvalidTransition()
+            for draft, row in zip(agent_steps, rows, strict=True):
+                tx.append_agent_step(row)
+                self._audit(
+                    tx,
+                    tenant_id,
+                    workflow_id,
+                    (
+                        AuditEventType.AGENT_STEP_RECORDED
+                        if draft.outcome is AgentStepOutcome.ACCEPTED
+                        else AuditEventType.AGENT_STEP_FAILED
+                    ),
+                    VERIFICATION_ACTOR,
+                    version=current.version,
+                    reason=draft.reason,
+                    now=now,
+                )
+                if draft.injection_flags > 0:
+                    self._audit(
+                        tx,
+                        tenant_id,
+                        workflow_id,
+                        AuditEventType.UNTRUSTED_INSTRUCTION_FLAGGED,
+                        VERIFICATION_ACTOR,
+                        version=current.version,
+                        now=now,
+                    )
+            for record in evidence:
+                tx.append_dispatch_record(record)
+            self._audit(
+                tx,
+                tenant_id,
+                workflow_id,
+                AuditEventType.VERIFICATION_RECORDED,
+                VERIFICATION_ACTOR,
+                version=current.version,
+                reason=reason,
+                now=now,
+            )
+            return self._transition(
+                tx, current, VERIFICATION_ACTOR, event, now=now, reason=reason
+            )
+
+    def record_compensation_decision(
+        self,
+        tenant_id: str,
+        workflow_id: str,
+        expected_version: int,
+        decision: PolicyDecisionRecord,
+        plan_record: DispatchRecordRow,
+    ) -> WorkflowSnapshot:
+        """Persist the compensation decision, its plan, and the consequence (REL-06).
+
+        From ``VERIFICATION_FAILED`` only. ``approval_required`` moves to
+        ``AWAITING_COMPENSATION_APPROVAL``; any other outcome escalates (a
+        rejected target, a policy error, or a denial). One compensation
+        decision per workflow: a second one is refused.
+
+        Raises:
+            WorkflowNotFound, VersionConflict, InvalidTransition,
+            EventNotPermitted: Nothing is written.
+            WorkflowError: If the decision or plan record is inconsistent.
+        """
+        row = decision.to_row()
+        try:
+            checked = policy_decision_from_row(row)
+        except StoreCorrupted:
+            raise WorkflowError("invalid_compensation_decision") from None
+        if (
+            checked != decision
+            or decision.tenant_id != tenant_id
+            or decision.workflow_id != workflow_id
+            or decision.plan_kind is not PlanKind.COMPENSATION
+            or decision.mode is not self._mode
+            or not isinstance(plan_record, DispatchRecordRow)
+            or plan_record.kind != "compensation_plan"
+            or plan_record.tenant_id != tenant_id
+            or plan_record.workflow_id != workflow_id
+            or plan_record.dispatch_key is not None
+            or plan_record.binding_json is None
+            or plan_record.record_mac is None
+            or plan_record.mode != self._mode.value
+        ):
+            raise WorkflowError("invalid_compensation_decision")
+        event, reason = _compensation_consequence(decision)
+        now = self._now()
+        with self.store.transaction() as tx:
+            current = self._locked(tx, tenant_id, workflow_id)
+            refusal = self._refusal(
+                current, VERIFICATION_ACTOR, event, expected_version, dedicated=True
+            )
+            if refusal is not None:
+                raise _REFUSALS[refusal]()
+            decisions = self._decisions(
+                tenant_id, workflow_id, tx.policy_decisions_for(tenant_id, workflow_id)
+            )
+            if (
+                current.state is not WorkflowState.VERIFICATION_FAILED
+                or current.version != decision.plan_version
+                or self._decision_for(current, decisions) is None
+                or self._compensation_decision_for(decisions) is not None
+            ):
+                raise InvalidTransition()
+            tx.insert_policy_decision(row)
+            tx.append_dispatch_record(plan_record)
+            self._audit(
+                tx,
+                tenant_id,
+                workflow_id,
+                AuditEventType.POLICY_DECISION_RECORDED,
+                POLICY_ACTOR,
+                version=current.version,
+                reason=_known_reason(decision.reason) or reason,
+                now=now,
+            )
+            self._audit(
+                tx,
+                tenant_id,
+                workflow_id,
+                AuditEventType.COMPENSATION_PLAN_RECORDED,
+                VERIFICATION_ACTOR,
+                version=current.version,
+                now=now,
+            )
+            return self._transition(
+                tx, current, VERIFICATION_ACTOR, event, now=now, reason=reason
+            )
+
+    def escalate_verification(
+        self,
+        tenant_id: str,
+        workflow_id: str,
+        expected_version: int,
+        reason: AuditReason,
+    ) -> WorkflowSnapshot:
+        """Escalate from an S11 state as ``VERIFICATION_ACTOR`` (fail closed).
+
+        Raises:
+            WorkflowNotFound, VersionConflict, InvalidTransition,
+            EventNotPermitted: Nothing is written.
+        """
+        if reason not in _VERIFICATION_REASONS:
+            raise WorkflowError("invalid_verification_escalation")
+        now = self._now()
+        with self.store.transaction() as tx:
+            current = self._locked(tx, tenant_id, workflow_id)
+            refusal = self._refusal(
+                current,
+                VERIFICATION_ACTOR,
+                WorkflowEvent.ESCALATE,
+                expected_version,
+                dedicated=True,
+            )
+            if refusal is not None:
+                raise _REFUSALS[refusal]()
+            if current.state not in _S11_STATES:
+                raise InvalidTransition()
+            return self._transition(
+                tx,
+                current,
+                VERIFICATION_ACTOR,
+                WorkflowEvent.ESCALATE,
+                now=now,
+                reason=reason,
+            )
+
+    def apply_compensation_approval(
+        self,
+        approver: Actor,
+        tenant_id: str,
+        workflow_id: str,
+        idempotency: IdempotencyRequest,
+        evaluate: Callable[[ApprovalContext], ApprovalVerdict],
+    ) -> MutationResult:
+        """Evaluate and apply one human's compensation approval atomically.
+
+        The S08 transaction shape, bound to the workflow's compensation
+        decision: only approvals of **that** decision are visible to the
+        evaluation, so an action-plan approval can never count toward a
+        compensation plan. A grant applies ``COMPENSATION_APPROVED``; a
+        rejection, expiry, or integrity failure escalates. Applied as
+        ``COMPENSATION_APPROVAL_ACTOR``; the human is in the record and audit.
+
+        Raises:
+            ApprovalRefused: The attempt was refused and audited.
+            WorkflowNotFound, IdempotencyConflict, EventNotPermitted.
+            WorkflowError: If the verdict is inconsistent (nothing written).
+        """
+        if (
+            not isinstance(approver, Actor)
+            or approver.kind is not ActorKind.HUMAN
+            or not is_identifier(approver.actor_id)
+        ):
+            raise EventNotPermitted()
+        operation = _COMPENSATION_OPERATION
+        now = self._now()
+        refused: AuditReason | None = None
+        result: MutationResult | None = None
+        with self.store.transaction() as tx:
+            replay = self._replay(
+                tx, tenant_id, approver, operation, idempotency, workflow_id
+            )
+            if replay is not None:
+                return replay
+            current = self._locked(tx, tenant_id, workflow_id)
+            decision = self._compensation_decision_for(
+                self._decisions(
+                    tenant_id,
+                    workflow_id,
+                    tx.policy_decisions_for(tenant_id, workflow_id),
+                )
+            )
+            approvals = tuple(
+                a
+                for a in self._approval_records(
+                    tenant_id, workflow_id, tx.approvals_for(tenant_id, workflow_id)
+                )
+                if decision is not None and a.decision_id == decision.decision_id
+            )
+            verdict = evaluate(ApprovalContext(current, decision, approvals, now))
+            self._check_compensation_verdict(
+                verdict, approver, current, decision, approvals
+            )
+            if verdict.record is not None:
+                tx.append_approval(verdict.record.to_row())
+                self._audit(
+                    tx,
+                    tenant_id,
+                    workflow_id,
+                    AuditEventType.APPROVAL_RECORDED,
+                    approver,
+                    version=current.version,
+                    now=now,
+                )
+            else:
+                refused = verdict.refusal
+                self._audit(
+                    tx,
+                    tenant_id,
+                    workflow_id,
+                    AuditEventType.APPROVAL_REFUSED,
+                    approver,
+                    version=current.version,
+                    reason=refused,
+                    now=now,
+                )
+            updated = current
+            if verdict.event is not None:
+                updated = self._transition(
+                    tx,
+                    current,
+                    COMPENSATION_APPROVAL_ACTOR,
+                    verdict.event,
+                    now=now,
+                    reason=verdict.reason,
+                )
+            if refused is None:
+                assert verdict.record is not None
+                result = MutationResult(
+                    200,
+                    {
+                        "workflow": updated.as_view(),
+                        "approval": {
+                            "approval_id": verdict.record.approval_id,
+                            "decision": verdict.record.decision.value,
+                            "outcome": verdict.outcome,
+                            "approvals_recorded": verdict.approvals_recorded,
+                            "approvals_required": verdict.approvals_required,
+                        },
+                    },
+                )
+                self._store_outcome(
+                    tx, tenant_id, approver, operation, idempotency, result
+                )
+        if refused is not None:
+            raise ApprovalRefused(refused)
+        assert result is not None
+        return result
+
+    def expire_compensation_approval(
+        self, tenant_id: str, workflow_id: str, decision_id: str
+    ) -> WorkflowSnapshot | None:
+        """Escalate a compensation request or undispatched approval past expiry.
+
+        Returns:
+            The escalated workflow, or ``None`` if nothing was due (no write).
+        """
+        now = self._now()
+        with self.store.transaction() as tx:
+            current = self._locked(tx, tenant_id, workflow_id)
+            if not self._compensation_pending(tx, current):
+                return None
+            decision = self._compensation_decision_for(
+                self._decisions(
+                    tenant_id,
+                    workflow_id,
+                    tx.policy_decisions_for(tenant_id, workflow_id),
+                )
+            )
+            if (
+                decision is None
+                or decision.decision_id != decision_id
+                or decision.expires_at is None
+                or datetime.fromisoformat(now)
+                < datetime.fromisoformat(decision.expires_at)
+            ):
+                return None
+            return self._transition(
+                tx,
+                current,
+                COMPENSATION_APPROVAL_ACTOR,
+                WorkflowEvent.ESCALATE,
+                now=now,
+                reason=AuditReason.COMPENSATION_APPROVAL_EXPIRED,
+            )
+
+    def invalidate_compensation_approval(
+        self, tenant_id: str, workflow_id: str, reason: AuditReason
+    ) -> WorkflowSnapshot | None:
+        """Escalate a pending or approved, undispatched compensation that fails checks."""
+        if reason not in _INVALIDATION_REASONS:
+            raise WorkflowError("invalid_invalidation_reason")
+        now = self._now()
+        with self.store.transaction() as tx:
+            current = self._locked(tx, tenant_id, workflow_id)
+            if not self._compensation_pending(tx, current):
+                return None
+            return self._transition(
+                tx,
+                current,
+                COMPENSATION_APPROVAL_ACTOR,
+                WorkflowEvent.ESCALATE,
+                now=now,
+                reason=reason,
+            )
+
+    @staticmethod
+    def _compensation_pending(
+        tx: WorkflowTransaction, current: WorkflowSnapshot
+    ) -> bool:
+        """Awaiting compensation approval, or approved with nothing dispatched."""
+        if current.state is WorkflowState.AWAITING_COMPENSATION_APPROVAL:
+            return True
+        return current.state is WorkflowState.COMPENSATING and not any(
+            s.plan_kind == PlanKind.COMPENSATION.value
+            for s in tx.dispatch_steps_for(current.tenant_id, current.workflow_id)
+        )
+
+    @staticmethod
+    def _compensation_decision_for(
+        decisions: tuple[PolicyDecisionRecord, ...],
+    ) -> PolicyDecisionRecord | None:
+        """The one compensation-plan decision of a workflow, if any."""
+        matching = [d for d in decisions if d.plan_kind is PlanKind.COMPENSATION]
+        if len(matching) > 1:
+            raise StoreCorrupted("More than one compensation decision")
+        return matching[0] if matching else None
+
+    def _check_compensation_verdict(
+        self,
+        verdict: ApprovalVerdict,
+        approver: Actor,
+        current: WorkflowSnapshot,
+        decision: PolicyDecisionRecord | None,
+        approvals: tuple[ApprovalRecord, ...],
+    ) -> None:
+        """Defense in depth: a compensation verdict takes only declared shapes."""
+        record, refusal, event = verdict.record, verdict.refusal, verdict.event
+        valid = (
+            isinstance(verdict, ApprovalVerdict)
+            and (record is None) != (refusal is None)
+            and (refusal is None or refusal in _APPROVAL_REFUSALS)
+            and verdict.outcome in _APPROVAL_OUTCOMES | {"refused"}
+            and (verdict.reason is None or verdict.reason in _VERIFICATION_REASONS)
+            and (event is WorkflowEvent.ESCALATE) == (verdict.reason is not None)
+        )
+        if valid and record is not None:
+            valid = (
+                decision is not None
+                and current.state is WorkflowState.AWAITING_COMPENSATION_APPROVAL
+                and decision.plan_kind is PlanKind.COMPENSATION
+                and decision.outcome is PolicyOutcome.APPROVAL_REQUIRED
+                and record.approver_id == approver.actor_id
+                and record.tenant_id == current.tenant_id
+                and record.workflow_id == current.workflow_id
+                and record.decision_id == decision.decision_id
+                and record.plan_kind is PlanKind.COMPENSATION
+                and record.plan_hash == decision.plan_hash
+                and record.plan_version == decision.plan_version
+                and record.steps == decision.binding()
+                and record.expires_at == decision.expires_at
+                and record.mode is self._mode
+                and all(a.approver_id != approver.actor_id for a in approvals)
+                and approval_from_row(record.to_row()) == record
+                and event
+                in (
+                    None,
+                    WorkflowEvent.COMPENSATION_APPROVED,
+                    WorkflowEvent.ESCALATE,
+                )
+                and (event is WorkflowEvent.COMPENSATION_APPROVED)
+                == (
+                    record.decision is ApprovalDecision.APPROVE
+                    and verdict.outcome == "granted"
+                )
+                and (event is WorkflowEvent.ESCALATE)
+                == (record.decision is ApprovalDecision.REJECT)
+                and (
+                    event is not WorkflowEvent.COMPENSATION_APPROVED
+                    or verdict.approvals_recorded >= max(1, decision.required_approvals)
+                )
+            )
+        elif valid:
+            valid = event in (None, WorkflowEvent.ESCALATE)
+        if not valid:
+            raise WorkflowError("invalid_approval_verdict")
+
     # --- governance ----------------------------------------------------------
 
     def enforce_retention(self, now: datetime | None = None) -> int:
@@ -2782,6 +3402,13 @@ class WorkflowService:
             and (actor.kind is not ActorKind.POLICY or actor == POLICY_ACTOR)
             and (actor.kind is not ActorKind.APPROVAL or actor == APPROVAL_ACTOR)
             and (actor.kind is not ActorKind.DISPATCH or actor == DISPATCH_ACTOR)
+            and (
+                actor.kind is not ActorKind.VERIFICATION or actor == VERIFICATION_ACTOR
+            )
+            and (
+                actor.kind is not ActorKind.COMPENSATION_APPROVAL
+                or actor == COMPENSATION_APPROVAL_ACTOR
+            )
             and event in EVENT_PERMISSIONS[actor.kind]
         )
 
@@ -2841,7 +3468,7 @@ class WorkflowService:
         if (snapshot.tenant_id, snapshot.workflow_id) != (tenant_id, workflow_id):
             raise StoreCorrupted("Idempotent response workflow mismatch")
         checked: dict[str, object]
-        if operation == "approval.decide":
+        if operation in ("approval.decide", _COMPENSATION_OPERATION):
             approvals = self._approval_records(
                 tenant_id, workflow_id, tx.approvals_for(tenant_id, workflow_id)
             )
@@ -2998,6 +3625,75 @@ _INVALIDATION_REASONS = frozenset(
         AuditReason.APPROVER_INELIGIBLE,
     }
 )
+
+
+_COMPENSATION_OPERATION = "compensation_approval.decide"
+"""Idempotency operation name of S11 compensation approval decisions."""
+
+_PHASE_EVENTS: Mapping[PlanKind, frozenset[WorkflowEvent]] = MappingProxyType(
+    {
+        PlanKind.ACTION: frozenset(
+            {
+                WorkflowEvent.VERIFICATION_PASSED,
+                WorkflowEvent.VERIFICATION_FAILED,
+                WorkflowEvent.ESCALATE,
+            }
+        ),
+        PlanKind.COMPENSATION: frozenset(
+            {WorkflowEvent.COMPENSATION_VERIFIED, WorkflowEvent.ESCALATE}
+        ),
+    }
+)
+
+_S11_STATES = frozenset(
+    {
+        WorkflowState.VERIFYING,
+        WorkflowState.VERIFICATION_FAILED,
+        WorkflowState.AWAITING_COMPENSATION_APPROVAL,
+        WorkflowState.COMPENSATING,
+    }
+)
+
+_VERIFICATION_REASONS = (
+    AGENT_FAILURE_REASONS
+    | _INVALIDATION_REASONS
+    | {
+        AuditReason.VERIFICATION_CHECK_FAILED,
+        AuditReason.VERIFICATION_OBSERVATION_UNAVAILABLE,
+        AuditReason.VERIFICATION_OBSERVATION_INVALID,
+        AuditReason.VERIFICATION_AGENT_DISAGREED,
+        AuditReason.VERIFICATION_RECORD_INVALID,
+        AuditReason.BASELINE_UNAVAILABLE,
+        AuditReason.BASELINE_INVALID,
+        AuditReason.COMPENSATION_ESCALATE_ONLY,
+        AuditReason.COMPENSATION_PLAN_INVALID,
+        AuditReason.COMPENSATION_STATE_CONFLICT,
+        AuditReason.COMPENSATION_REJECTED,
+        AuditReason.COMPENSATION_APPROVAL_EXPIRED,
+        AuditReason.COMPENSATION_VERIFICATION_FAILED,
+        AuditReason.POLICY_TARGET_REJECTED,
+        AuditReason.POLICY_ERROR,
+        AuditReason.POLICY_DENIED_ACTION,
+        AuditReason.POLICY_RISK_CEILING,
+    }
+)
+"""Sanitized reasons an S11 verification or compensation step may carry."""
+
+
+def _compensation_consequence(
+    decision: PolicyDecisionRecord,
+) -> tuple[WorkflowEvent, AuditReason | None]:
+    """The lifecycle consequence of a compensation decision (fail closed)."""
+    if decision.outcome is PolicyOutcome.APPROVAL_REQUIRED:
+        return WorkflowEvent.COMPENSATION_REQUIRED, None
+    if decision.outcome is PolicyOutcome.TARGET_REJECTED:
+        return WorkflowEvent.ESCALATE, AuditReason.POLICY_TARGET_REJECTED
+    if decision.outcome is PolicyOutcome.DENY:
+        denied = _known_reason(decision.reason)
+        return WorkflowEvent.ESCALATE, denied or AuditReason.POLICY_DENIED_ACTION
+    if decision.outcome is PolicyOutcome.NO_ACTION:
+        return WorkflowEvent.ESCALATE, AuditReason.COMPENSATION_PLAN_INVALID
+    return WorkflowEvent.ESCALATE, AuditReason.POLICY_ERROR
 
 
 def _known_reason(value: str | None) -> AuditReason | None:

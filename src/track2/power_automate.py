@@ -79,6 +79,11 @@ CALLBACK_OPTIONAL = frozenset({"provider_run_id"})
 CALLBACK_STATUSES = frozenset({"running", "succeeded", "failed"})
 
 DISPATCH_REF = re.compile(r"dispatch-[0-9a-f]{64}")
+"""Action dispatch references: the only references a callback may name."""
+ENVELOPE_REF = re.compile(r"(?:dispatch|compensation)-[0-9a-f]{64}")
+"""Outbound references: action keys and (S11) synchronous compensation keys.
+Callbacks still accept ``DISPATCH_REF`` only, so a callback can never name a
+compensation reference."""
 PROVIDER_REF = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 NONCE = re.compile(r"[A-Za-z0-9_-]{16,64}")
 TOKEN = re.compile(r"[A-Za-z0-9_-]{32,64}")
@@ -476,7 +481,7 @@ def build_envelope(
     except ValueError:
         raise ProviderPermanentError("dispatch_request_invalid") from None
     if (
-        DISPATCH_REF.fullmatch(request.idempotency_key) is None
+        ENVELOPE_REF.fullmatch(request.idempotency_key) is None
         or _TARGET.fullmatch(request.target) is None
         or not isinstance(parameters, dict)
         or request.flow_id != binding.flow_id

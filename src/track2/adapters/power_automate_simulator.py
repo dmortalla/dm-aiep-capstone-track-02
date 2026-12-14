@@ -18,6 +18,12 @@ concurrency-safe deduplication is unproven and deferred (S10, B1 to B3).
 Fault plans make every reply class deterministic, including
 ``apply_then_timeout`` (the caller cannot know whether the action ran) and
 ``false_success`` (reports success, applies nothing; verification is S11).
+
+S11: an optional target-system hook (``simulated_target_system``) processes
+the logical effect in the same ledger transaction as the effect row. A
+logical effect need not change physical target state, including when a guard
+refuses a stale compensation. Without the hook (S09 and S10), no target state
+is changed.
 """
 
 import hashlib
@@ -28,6 +34,7 @@ from collections.abc import Iterable, Mapping
 from enum import StrEnum
 from pathlib import Path
 from threading import Lock
+from typing import Protocol
 
 from track2.ports import ActionTimeout, FlowRequest, FlowResponse
 from track2.power_automate import (
@@ -93,6 +100,22 @@ CREATE TABLE IF NOT EXISTS calls (
 """
 
 
+class TargetEffects(Protocol):
+    """Applies one effect to simulated target state inside a ledger transaction."""
+
+    def apply_in(
+        self,
+        db: sqlite3.Connection,
+        *,
+        dispatch_ref: str,
+        action: str,
+        target: str,
+        parameters: Mapping[str, object],
+    ) -> bool:
+        """Apply the effect; return whether physical state changed."""
+        ...
+
+
 def _reply(status: int, payload: Mapping[str, object] | None) -> FlowResponse:
     body = b"" if payload is None else canonical_bytes(payload)
     return FlowResponse(status=status, body=body)
@@ -106,6 +129,7 @@ class SimulatedFlowTransport:
         ledger: Path,
         expected_tokens: Mapping[str, str],
         faults: Iterable[FlowFault | str] = (),
+        target_system: TargetEffects | None = None,
     ) -> None:
         """Open the ledger.
 
@@ -115,8 +139,11 @@ class SimulatedFlowTransport:
                 with (from the same secrets port as the adapter).
             faults: Scripted outcomes consumed one per call; afterwards
                 ``ok_sync``.
+            target_system: Optional S11 simulated target state, changed in
+                the same transaction as the effect row (default: none).
         """
         self._path = Path(ledger)
+        self._target_system = target_system
         self._tokens = dict(expected_tokens)
         self._faults = [FlowFault(f) for f in faults]
         self._lock = Lock()
@@ -261,6 +288,16 @@ class SimulatedFlowTransport:
                             str(envelope["target"]),
                         ),
                     )
+                    if self._target_system is not None:
+                        parameters = envelope["parameters"]
+                        assert isinstance(parameters, dict)
+                        self._target_system.apply_in(
+                            db,
+                            dispatch_ref=ref,
+                            action=str(envelope["action"]),
+                            target=str(envelope["target"]),
+                            parameters=parameters,
+                        )
                 cursor = db.execute(
                     "INSERT INTO calls (dispatch_ref, outcome, applied_now) "
                     "VALUES (?, ?, ?)",

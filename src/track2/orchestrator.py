@@ -42,6 +42,7 @@ from track2.agents import context as context_agent
 from track2.agents import planning as planning_agent
 from track2.agents import risk_policy as risk_policy_agent
 from track2.agents import triage as triage_agent
+from track2.agents import verification as verification_agent
 from track2.agents.base import (
     DEFAULT_BUDGETS,
     AgentBudget,
@@ -477,6 +478,68 @@ class Orchestrator:
                 step_meter,
             )
             return advisory.as_record(), None
+
+        draft, _ = self._execute(snapshot, role, history, remaining, runner=run)
+        return draft
+
+    def verify(
+        self, snapshot: WorkflowSnapshot, step_input: Mapping[str, object]
+    ) -> AgentStepDraft:
+        """Run the Verification agent for S11, without committing.
+
+        The same pattern as ``advise``: the agent runs under its own budget,
+        the bounded model executor, the per-workflow step and token caps, the
+        S07 telemetry, and a tool session limited to its fixed scope
+        (``service_status``, read-only). ``step_input`` carries the plan step,
+        the trusted expected status (application-derived), and the untrusted
+        receipt. The validated verdict is evidence only: the S11 verification
+        stage records the draft and may only refuse success from it. This
+        method applies no event and writes nothing.
+
+        Raises:
+            InvalidTransition: Unless the workflow is ``VERIFYING`` or
+                ``COMPENSATING``.
+        """
+        if snapshot.state not in (WorkflowState.VERIFYING, WorkflowState.COMPENSATING):
+            raise InvalidTransition()
+        role = AgentRole.VERIFICATION
+        history = self._workflows.agent_steps(snapshot.tenant_id, snapshot.workflow_id)
+        remaining = self._max_tokens - sum(
+            s.input_tokens + s.output_tokens for s in history
+        )
+        if len(history) >= self._max_steps or remaining <= 0:
+            return self._capped(role, history)
+        step = step_input.get("step")
+        expected = step_input.get("expected_status")
+        receipt = step_input.get("receipt")
+        budget = self._budgets[role]
+
+        def run(
+            model: _ModelMeter, step_meter: StepMeter
+        ) -> tuple[Mapping[str, object], str | None]:
+            if (
+                not isinstance(step, Mapping)
+                or not isinstance(expected, str)
+                or not isinstance(receipt, str)
+            ):
+                raise _StepRejected(AuditReason.AGENT_INVALID_OUTPUT)
+            context = ToolInvocationContext(
+                snapshot.tenant_id, snapshot.workflow_id, role
+            )
+            with self._harness.session(context, budget=budget.max_tool_calls) as tools:
+                verdict = verification_agent.run(
+                    verification_agent.VerificationInput(
+                        snapshot.tenant_id,
+                        snapshot.workflow_id,
+                        step,
+                        expected,
+                        receipt,
+                    ),
+                    model,
+                    tools,
+                    step_meter,
+                )
+            return verdict.as_record(), None
 
         draft, _ = self._execute(snapshot, role, history, remaining, runner=run)
         return draft

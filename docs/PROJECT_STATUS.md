@@ -136,22 +136,43 @@ S10-C1 (live authority foundation, chunk 1 of 3) is implemented as one determini
 - **TLS documentation reconciled.** The caller's overall HTTPS deadline is enforced, but a stalled resolver or a stalled TLS handshake can keep occupying a transport worker after it; neither can send the authenticated request (`docs/ARCHITECTURE.md` sections 10.3 and 10.4).
 - **Not done.** No genuine Power Automate or Vertex AI request was made; no live flow binding is active; there is no E4 or E5 evidence. PA-04 remains Planned; the FR-06 and RAG-05 live evidence obligations remain outstanding; HD-7 and HD-8 remain deferred; the Q7 regression test is S12. S10 is not closed.
 
+## S10-C3 acceptance and S01 to S10 closure reconciliation (2026-12-08)
+
+- **Evidence basis.** The Step 138 closeout (authenticated, read-only): `HUMAN_ACCEPTANCE=APPROVED`, `TECHNICAL_ACCEPTANCE=STEP_137.2_ACCEPT_NO_NO`, `ACCEPTED_TESTS=1985` (0 failures, 0 skips, quality gates 7/7), `S10_ENGINEERING_CLOSEOUT=COMPLETE`, `FULLY_CLOSED_STORIES=10/14`, commit `d1e134e6e901748ee2457d071a5d9a686efe1bf8` pushed to the private remote. Repository history holds one delivery commit per story: S02 `1996438`, S03 `0a64c69` and `bddadea`, S04 `7725355`, S05 `ab8649c`, S06 `9e45e7f`, S07 `9a4b2a0`, S08 `0c5a957`, S09 `5fb6669`, S10 `c928f13`, `17a61a0`, and `d1e134e`.
+- **Reconciled.** S01 to S10 are formally closed engineering stories. Their "candidate pending independent review" wording in the story table and in `REQUIREMENTS_TRACEABILITY.md` was stale and is corrected. The dated candidate entries above stay as historical records of what was true when each was written.
+- **Not inferred.** Closure means independently accepted deterministic implementation with the recorded evidence classes (E0 to E3). It does not make any requirement Verified: no requirement is marked Verified. Live and deployed capabilities stay unverified (`E4=NOT_PERFORMED`, `E5=NOT_PERFORMED`, `PRODUCTION_READINESS=NOT_ESTABLISHED`, `LIVE_PROVIDER_CALLS=0`). Requirement-specific claims the authenticated evidence does not establish keep their conservative status.
+- **Outstanding from the closeout.** Q7 (S12), R3 (S12), R5 (S14), symlink verification on the Windows host (S14), interrupted fixture replacement (safe refusal, manual cleanup), HD-7 and HD-8 deferred, B1 and B3 deferred, PA-04 Planned with no E4.
+
+## S11 candidate update (2026-12-08)
+
+S11 (verification, compensation, and recovery) is implemented as one outcome-sized Builder candidate on baseline `d1e134e6e901748ee2457d071a5d9a686efe1bf8` (the S10-C3 commit), following the authenticated Step 139 plan and the owner-approved Step 140 assignment (clarifications CQ1 to CQ4). It is pending independent review. DETERMINISTIC — SIMULATED TARGET SYSTEM — NOT A LIVE PROVIDER.
+
+- **Verification (FR-07, SCN-01).** An application-controlled stage reads every target through an independent, read-only, tenant-scoped observer of a simulated target system, validates schema, tenant and target identity, provenance, and freshness on the trusted clock (CQ1), and evaluates deterministic action-specific postconditions against expected state derived from the approved parameters and a signed pre-dispatch baseline. `VERIFIED` needs passing checks and a validated Verification-agent `verified` verdict; agent disagreement or failure escalates; adapter receipts and callbacks are never inputs.
+- **Governance (G2 closed).** Two new dedicated, equality-checked actors (`VERIFICATION_ACTOR`, `COMPENSATION_APPROVAL_ACTOR`) hold the five verification and compensation events. On a governed workflow every other actor, the fixture included, is refused and audited. `TRANSITIONS` and the existing actor event sets are unchanged.
+- **Compensation (REL-06, SCN-06).** Escalate-only actions escalate. Compensable plans are derived only from the catalog, the authenticated action plan, and the MAC-verified baseline, decided by the S08 engine (SEC-02 pre-policy checks, strict HITL), and need a separate human approval bound to the exact compensation plan (`/compensation-approvals`, `/compensation-approval-request`); an action approval never covers it. The `CompensationDispatcher` re-checks integrity, approval, expiry, policy, and every target (SEC-02 pre-compensation-dispatch slice) before every attempt, uses its own key namespace, requires synchronous results, and reconciles the observed state with the baseline and the original action first (CQ2): an intervening legitimate change escalates instead of being overwritten, and the simulated target also refuses, inside its ledger transaction, to let a compensation overwrite an out-of-band change made after the last check (simulated target only; no provider atomicity is claimed). `COMPENSATED` needs independently observed restoration and agent agreement.
+- **Recovery.** Interrupted verification, planning, and compensation resume from durable records with one effect per key and no duplicate decision.
+- **Persistence.** No schema migration (schema version 4); S11 records use the existing append-only tables.
+- **Tests and demonstration.** Full suite: 2111 passed, 0 failed, 0 skipped (1985 prior cases unchanged plus 126 new S11 cases: 58 verification, 68 compensation). `python -m track2.verification_demo`: 12 scenarios, identical normalized digests on two runs (E3). Eight Builder negative controls (in-process, temporary). No existing test was modified.
+- **Documentation (CQ4).** Historical S02 to S10 classifications reconciled (section above).
+
+Deferred: live independent observation and live compensation (an approved live observation source and E4 are needed; live workflows stay at `VERIFYING`); S11 telemetry, the SCN-01 span tree, and evaluation, cost, and SLO work (S12); the compensation approval UI and UI smoke (S13); deployment, adversarial acceptance, and release (S14); Q7, R3 (S12) and R5, symlink probes (S14). No requirement is marked Verified.
+
 ## Summary
 
 | Item | State |
 |---|---|
-| Current story | S02 Typed contracts and deterministic runtime, in progress; S01 baseline accepted by the owner on 2026-11-12 |
-| Baseline | `main` at `eeb6f2f9689533edbb7e1db7f731b512ca193781` |
-| Application code | S02 deterministic foundation candidate only. |
+| Current story | S11 Verification, compensation, and recovery: Builder candidate pending independent review. S01 to S10 formally closed (Step 138 closeout, 10/14). |
+| Baseline | `main` at `d1e134e6e901748ee2457d071a5d9a686efe1bf8` (S10-C3; also the private remote `main`) |
+| Application code | Deterministic platform through S10 (closed); S10 live adapters composed but never run live; S11 deterministic verification and compensation candidate. |
 | Infrastructure or cloud resources | None. No cloud deployment is claimed. |
 | Architecture infographics (E0) | Two created: `docs/diagrams/enterprise-agentic-operations-platform.png` and `docs/diagrams/security-trust-boundaries-human-approval.png`. Reported by the owner on 2026-11-12 as independently visually reviewed (the Reviewer's record is not in this repository). Reproducibility check (`python3 docs/diagrams/generate_infographics.py --check`) passed. Reference design, not deployed. |
 | Mermaid diagrams | Supplementary source. **Rendering is unverified**: no renderer was available and none was installed. |
 | Live provider runs (E4) | None |
 | Deployments (E5) | None |
 | Requirements Verified | 0 |
-| Remote repository | None configured in `.git/config` |
+| Remote repository | Private remote; `main` at `d1e134e` per the Step 138 closeout |
 | ADR status | All 12 Accepted on 2026-11-12 by explicit owner authorization. Technologies marked proposed in the ADRs stay proposed implementation choices (Q-05). |
-| S02 | In progress; pending independent review and owner acceptance |
+| S02 | Closed (Step 138 closeout; `1996438`) |
 | Possible release class today | None. Only a deterministic milestone could ever be released before S14, and only with limited evidence labels (DEFINITION_OF_DONE.md). |
 | Original course PNG in repository | No. The course text is an owner-supplied transcription that is not independently source-verified. |
 
@@ -160,16 +181,16 @@ S10-C1 (live authority foundation, chunk 1 of 3) is implemented as one determini
 | Story | Status |
 |---|---|
 | S01 Engineering contract and documentation | Accepted by the owner 2026-11-12. |
-| S02 Typed contracts and deterministic runtime | In progress |
-| S03 Identity, tenant isolation, RBAC, authorization | In progress (chunk 1 accepted and committed; chunk 2 candidate pending review) |
-| S04 Durable workflow state and idempotency | In progress (candidate pending independent review) |
-| S05 Production RAG | In progress (candidate pending independent review) |
-| S06 Tool harness and MCP security | In progress (candidate pending independent review) |
-| S07 Multi-agent orchestration | In progress (candidate pending independent review) |
-| S08 Policy and human approvals | In progress (candidate pending independent review) |
-| S09 Power Automate integration | In progress (deterministic candidate pending independent review) |
-| S10 GCP and Vertex AI live adapters | In progress (C1 accepted and privately committed at `c928f13`; C2 accepted and privately committed at `17a61a0`; C3 Power Automate integration Builder candidate pending independent review; no E4) |
-| S11 Verification, compensation, and recovery | Planned |
+| S02 Typed contracts and deterministic runtime | Closed (`1996438`; Step 138 closeout) |
+| S03 Identity, tenant isolation, RBAC, authorization | Closed (`0a64c69`, `bddadea`; Step 138 closeout) |
+| S04 Durable workflow state and idempotency | Closed (`7725355`; Step 138 closeout) |
+| S05 Production RAG | Closed (`ab8649c`; Step 138 closeout; live retrieval E4 outstanding) |
+| S06 Tool harness and MCP security | Closed (`9e45e7f`; Step 138 closeout) |
+| S07 Multi-agent orchestration | Closed (`9a4b2a0`; Step 138 closeout) |
+| S08 Policy and human approvals | Closed (`0c5a957`; Step 138 closeout) |
+| S09 Power Automate integration | Closed (`5fb6669`; Step 138 closeout; PA-04 Planned, no E4) |
+| S10 GCP and Vertex AI live adapters | Closed (C1 `c928f13`, C2 `17a61a0`, C3 `d1e134e`; Step 138 closeout `S10_ENGINEERING_CLOSEOUT=COMPLETE`; no E4) |
+| S11 Verification, compensation, and recovery | Builder candidate pending independent review (deterministic only; Step 140) |
 | S12 Observability, evaluation, cost, and SLO | Planned |
 | S13 Streamlit reviewer/operator interface | Planned |
 | S14 Deployment, adversarial acceptance, and release | Planned |

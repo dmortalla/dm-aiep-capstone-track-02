@@ -104,8 +104,11 @@ AUTHORITY_FIELDS = frozenset(
 
 _WORKFLOW_PATH = re.compile(r"/v1/workflows/([^/]+)")
 _WORKFLOW_SUBPATH = re.compile(
-    r"/v1/workflows/([^/]+)/(detail|audit|escalations|approvals|approval-request)"
+    r"/v1/workflows/([^/]+)/(detail|audit|escalations|approvals|approval-request"
+    r"|compensation-approvals|compensation-approval-request)"
 )
+_STRUCTURED_ACTIONS = frozenset({"approvals", "compensation-approvals"})
+"""Subpaths whose body may carry the bounded binding ``steps`` list."""
 _IDEMPOTENCY_HEADER = "HTTP_IDEMPOTENCY_KEY"
 MAX_BODY_LIST_ITEMS = 5
 STRUCTURED_FIELDS = frozenset({"steps"})
@@ -236,7 +239,7 @@ class ApiApp:
         if any(name in environ for name in FORBIDDEN_HEADERS):
             raise _Reject(400, "forged_authority_claim")
         sub = _WORKFLOW_SUBPATH.fullmatch(path)
-        structured = sub is not None and sub.group(2) == "approvals"
+        structured = sub is not None and sub.group(2) in _STRUCTURED_ACTIONS
         body = _read_body(environ, method, length, structured=structured)
         try:
             return route(principal, body)
@@ -298,6 +301,18 @@ class ApiApp:
                 )
             elif action == "approval-request":
                 expected, handler = "GET", self._approval_request(workflow_id)
+            elif action == "compensation-approvals":
+                expected, handler = (
+                    "POST",
+                    self._mutation(
+                        environ, path, self._compensation_approval(workflow_id)
+                    ),
+                )
+            elif action == "compensation-approval-request":
+                expected, handler = (
+                    "GET",
+                    self._compensation_approval_request(workflow_id),
+                )
             elif action == "audit":
                 expected, handler = "GET", self._workflow_audit(workflow_id)
             else:
@@ -506,6 +521,39 @@ class ApiApp:
     ) -> Callable[[VerifiedPrincipal, _Body | None], _Response]:
         def read(principal: VerifiedPrincipal, body: _Body | None) -> _Response:
             return 200, self._operations.approval_request_view(principal, workflow_id)
+
+        return read
+
+    def _compensation_approval(
+        self, workflow_id: str
+    ) -> Callable[[VerifiedPrincipal, _Body, IdempotencyRequest], MutationResult]:
+        """S11 compensation decision: exactly the binding fields, no authority.
+
+        ``plan_kind`` is never accepted (400 ``unexpected_field``): the server
+        binds the compensation plan kind itself.
+        """
+
+        def perform(
+            principal: VerifiedPrincipal,
+            body: _Body,
+            idempotency: IdempotencyRequest,
+        ) -> MutationResult:
+            fields = _require_fields(
+                body, {"decision", "plan_hash", "workflow_version", "steps"}, set()
+            )
+            return self._operations.decide_compensation_approval(
+                principal, workflow_id, fields, idempotency
+            )
+
+        return perform
+
+    def _compensation_approval_request(
+        self, workflow_id: str
+    ) -> Callable[[VerifiedPrincipal, _Body | None], _Response]:
+        def read(principal: VerifiedPrincipal, body: _Body | None) -> _Response:
+            return 200, self._operations.compensation_approval_request_view(
+                principal, workflow_id
+            )
 
         return read
 

@@ -13,12 +13,22 @@ the client's trust checks can be exercised:
 and ``echo_credential``. The server requires the configured credential on
 every message and records every ``tools/call`` it serves, so tests can prove
 which calls actually reached it.
+
+S11: an optional ``status_source`` answers ``service_status`` from the
+simulated target system (the independent read path), so the Verification
+agent's read-only tool sees the same state the deterministic checks observe.
+Tool schemas, the server identity, and every adversarial mode are unchanged;
+without a source the static table below answers, exactly as before.
 """
 
 import json
 import time
+from collections.abc import Callable
 from enum import StrEnum
 from threading import Lock
+
+StatusSource = Callable[[str, str], tuple[str, str] | None]
+"""(tenant, service) -> (status, note), or ``None`` for an unknown service."""
 
 FIXTURE_SERVER_NAME = "ops-status-fixture"
 FIXTURE_SERVER_VERSION = "1.0.0"
@@ -96,6 +106,7 @@ class FixtureMcpServer:
         *,
         credential: str | None = None,
         delay_seconds: float = 0.5,
+        status_source: StatusSource | None = None,
     ) -> None:
         """Create the server.
 
@@ -103,8 +114,10 @@ class FixtureMcpServer:
             mode: Adversarial behavior to exhibit.
             credential: Credential every message must carry (None: no auth).
             delay_seconds: Response delay in ``slow`` mode.
+            status_source: Optional S11 source for ``service_status``.
         """
         self.mode = FixtureMode(mode)
+        self._status_source = status_source
         self._credential = credential
         self._delay = delay_seconds
         self.served_calls: list[tuple[str, str]] = []
@@ -185,9 +198,15 @@ class FixtureMcpServer:
         if self.mode is FixtureMode.SLOW:
             time.sleep(self._delay)
         if name == "service_status":
-            status, note = _STATUS.get(tenant, {}).get(
-                service, ("unknown", "No such service")
-            )
+            if self._status_source is not None:
+                found = self._status_source(tenant, service)
+                status, note = (
+                    found if found is not None else ("unknown", "No such service")
+                )
+            else:
+                status, note = _STATUS.get(tenant, {}).get(
+                    service, ("unknown", "No such service")
+                )
             content: dict[str, object] = {
                 "service": service,
                 "status": status,

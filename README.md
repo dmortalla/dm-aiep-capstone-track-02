@@ -280,3 +280,16 @@ E4 live procedure (documented only; NOT executed in S10; requires separate owner
 6. Stop and clean up on any refusal, unexpected effect, budget exhaustion, or provider error: revoke the record (`scripts/live_admin.py revoke`), disable the flow or regenerate its SAS key, revoke the tokens, and record what happened. A failed or incomplete run is recorded as not accepted.
 
 Evidence classes for S10-C3: E0 design (this section and `docs/ARCHITECTURE.md`), E1 static checks, E2 deterministic and fake-provider tests (`tests/test_s10_power_automate_live.py`, `tests/test_s10_live_runtime.py`), E3 the runnable demonstration above. E4 and E5 were not performed. PA-03 live code is implemented and fake-tested only; PA-04 remains Planned; the FR-06 and RAG-05 live evidence obligations remain outstanding; HD-7 and HD-8 remain deferred; the Q7 token-total regression test is assigned to S12. S10-C1 and S10-C2 are closed; S10-C3 is a Builder candidate pending independent review, and S10 is not closed.
+
+## S11 verification, compensation, and recovery demonstration (Builder candidate)
+
+DETERMINISTIC — SIMULATED TARGET SYSTEM — NOT A LIVE PROVIDER. Approvers are SYNTHETIC local fixture principals; approvals go through the local API.
+
+```powershell
+$env:PYTHONPATH = "src"
+.\.venv\Scripts\python.exe -m track2.verification_demo
+```
+
+The demonstration composes `compose_lifecycle_runtime` (the S09 runtime plus the simulated target system, its read-only observer, the S11 verification stage, and the compensation dispatcher) and runs SCN-01 to `VERIFIED`; SCN-06 approved, rejected, expired, and absent compensation; an escalate-only action; the false-success refusal; the pre-compensation SEC-02 refusal; an intervening legitimate change that is never overwritten (CQ2); a multi-step physical restoration; a compensation false success; and crash recovery. Sockets are blocked and a synthetic canary must not appear. Results go to `EVIDENCE/s11-verification-results.json` and `EVIDENCE/s11-verification-summary.md`; two runs give the same normalized digest.
+
+Limits: deterministic only (live workflows stay at `VERIFYING`); compensation is synchronous only; the simulated receiver applies absolute writes, so a residual window remains between the final reconciliation and the call; S11 telemetry is S12 and the compensation approval UI is S13. S11 is a Builder candidate pending independent review.

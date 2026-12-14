@@ -71,6 +71,7 @@ from track2.workflow import (
     AgentStepOutcome,
     ApprovalRecord,
     AuditReason,
+    BindingStep,
     DecisionStep,
     InvalidTransition,
     LiveRuntimeAuthority,
@@ -733,9 +734,54 @@ class PolicyStage:
                     return reason, version
         return None, version
 
-    def _decide(
-        self, snapshot: WorkflowSnapshot, steps: Sequence[PolicyStep]
+    def decide_compensation(
+        self,
+        snapshot: WorkflowSnapshot,
+        plan_hash: str,
+        steps: Sequence[BindingStep],
     ) -> PolicyDecisionRecord:
+        """Decide a compensation plan exactly as an action plan (S11, REL-06).
+
+        Composition-injected into the S11 verification stage. The SEC-02
+        pre-policy target check runs for every compensation step first
+        (ownership, scope, freshness, version, type); then the same
+        deterministic engine applies the tenant's rules: risk class, required
+        approvals, server-assigned expiry, strict HITL. There is no policy
+        exception for compensation. The decision binds ``plan_kind``
+        ``compensation`` and the compensation plan hash under the same MAC.
+        Agent output and provider data are never inputs. Nothing is written.
+
+        Raises:
+            ValueError: If the steps are not a valid compensation binding.
+        """
+        if (
+            snapshot.state is not WorkflowState.VERIFICATION_FAILED
+            or not steps
+            or len(steps) > MAX_PLAN_STEPS
+            or not all(
+                isinstance(s, BindingStep) and s.action in ACTION_CATALOG for s in steps
+            )
+        ):
+            raise ValueError("Invalid compensation plan")
+        policy_steps = [
+            PolicyStep(s.step_id, s.action, s.target, s.target_version) for s in steps
+        ]
+        return self._decide(
+            snapshot,
+            policy_steps,
+            plan_kind=PlanKind.COMPENSATION,
+            bound_hash=plan_hash,
+        )
+
+    def _decide(
+        self,
+        snapshot: WorkflowSnapshot,
+        steps: Sequence[PolicyStep],
+        *,
+        plan_kind: PlanKind = PlanKind.ACTION,
+        bound_hash: str | None = None,
+    ) -> PolicyDecisionRecord:
+        digest = bound_hash if bound_hash is not None else str(snapshot.plan_hash)
         failure, scope_version = self._check_targets(snapshot, steps)
         risk = max(
             (ACTION_CATALOG[s.action].risk_class for s in steps),
@@ -792,13 +838,13 @@ class PolicyStage:
             "decision_id": decision_id_for(
                 snapshot.tenant_id,
                 snapshot.workflow_id,
-                PlanKind.ACTION,
-                str(snapshot.plan_hash),
+                plan_kind,
+                digest,
             ),
             "tenant_id": snapshot.tenant_id,
             "workflow_id": snapshot.workflow_id,
-            "plan_kind": PlanKind.ACTION.value,
-            "plan_hash": snapshot.plan_hash,
+            "plan_kind": plan_kind.value,
+            "plan_hash": digest,
             "plan_version": snapshot.version,
             "outcome": decided.outcome.value,
             "reason": decided.reason,
@@ -842,8 +888,8 @@ class PolicyStage:
             decision_id=str(fields["decision_id"]),
             tenant_id=snapshot.tenant_id,
             workflow_id=snapshot.workflow_id,
-            plan_kind=PlanKind.ACTION,
-            plan_hash=str(snapshot.plan_hash),
+            plan_kind=plan_kind,
+            plan_hash=digest,
             plan_version=snapshot.version,
             outcome=PolicyOutcome(str(fields["outcome"])),
             reason=None if fields["reason"] is None else str(fields["reason"]),

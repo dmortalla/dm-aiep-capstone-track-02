@@ -508,6 +508,68 @@ class SecureOperations:
         approvals = self._approval_service()
         return self._stored(lambda: approvals.request_view(tenant, owned))
 
+    # --- S11 compensation approvals -----------------------------------------
+
+    def decide_compensation_approval(
+        self,
+        principal: VerifiedPrincipal,
+        workflow_id: str,
+        body: Mapping[str, object],
+        idempotency: IdempotencyRequest,
+    ) -> MutationResult:
+        """Record an authenticated human's compensation decision (S11, REL-06).
+
+        Authorized exactly as an S08 approval (``approval.decide``): human
+        only, approver role in the tenant, no SoD conflict, the workflow owned
+        by the caller's tenant (cross-tenant looks like not-found), and
+        independence. Denials are audited and, for the caller's own workflow,
+        recorded durably. Tenant and approver come only from the verified
+        principal; the plan kind is set by the server, never the body.
+
+        Raises:
+            AccessDenied: Authorization denied; nothing else happened.
+            ApprovalRequestInvalid, ApprovalRefused, IdempotencyConflict:
+                Sanitized refusals.
+            OperationUnavailable: A required source or the store failed.
+        """
+        try:
+            evaluation = self._require(
+                principal,
+                Operation.APPROVAL_DECIDE,
+                ResourceRef(ResourceType.WORKFLOW, workflow_id),
+            )
+        except AccessDenied as denied:
+            self._durable_refusal(principal, workflow_id, denied.decision.reason)
+            raise
+        owned = self._owned_workflow(evaluation)
+        tenant = self._tenant(evaluation)
+        request = ApprovalRequest.parse(body)
+        approvals = self._approval_service()
+        actor = Actor(ActorKind.HUMAN, principal.principal_id)
+        return self._stored(
+            lambda: approvals.decide_compensation(
+                actor, tenant, owned, request, idempotency
+            )
+        )
+
+    def compensation_approval_request_view(
+        self, principal: VerifiedPrincipal, workflow_id: str
+    ) -> dict[str, object]:
+        """The compensation request an eligible approver of the tenant may decide.
+
+        Authorized as ``approval.decide`` (eligible, independent human
+        approvers of the workflow's tenant only).
+        """
+        evaluation = self._require(
+            principal,
+            Operation.APPROVAL_DECIDE,
+            ResourceRef(ResourceType.WORKFLOW, workflow_id),
+        )
+        owned = self._owned_workflow(evaluation)
+        tenant = self._tenant(evaluation)
+        approvals = self._approval_service()
+        return self._stored(lambda: approvals.compensation_request_view(tenant, owned))
+
     def _durable_refusal(
         self, principal: VerifiedPrincipal, workflow_id: str, reason: Reason
     ) -> None:
