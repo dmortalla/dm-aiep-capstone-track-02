@@ -105,7 +105,7 @@ AUTHORITY_FIELDS = frozenset(
 _WORKFLOW_PATH = re.compile(r"/v1/workflows/([^/]+)")
 _WORKFLOW_SUBPATH = re.compile(
     r"/v1/workflows/([^/]+)/(detail|audit|escalations|approvals|approval-request"
-    r"|compensation-approvals|compensation-approval-request)"
+    r"|compensation-approvals|compensation-approval-request|review)"
 )
 _STRUCTURED_ACTIONS = frozenset({"approvals", "compensation-approvals"})
 """Subpaths whose body may carry the bounded binding ``steps`` list."""
@@ -315,6 +315,8 @@ class ApiApp:
                 )
             elif action == "audit":
                 expected, handler = "GET", self._workflow_audit(workflow_id)
+            elif action == "review":
+                expected, handler = "GET", self._workflow_review(workflow_id)
             else:
                 expected, handler = "GET", self._workflow_detail(workflow_id)
         elif match is not None:
@@ -572,6 +574,14 @@ class ApiApp:
         def read(principal: VerifiedPrincipal, body: _Body | None) -> _Response:
             events = self._operations.workflow_audit(principal, workflow_id)
             return 200, {"events": [event.as_view() for event in events]}
+
+        return read
+
+    def _workflow_review(
+        self, workflow_id: str
+    ) -> Callable[[VerifiedPrincipal, _Body | None], _Response]:
+        def read(principal: VerifiedPrincipal, body: _Body | None) -> _Response:
+            return 200, {"review": self._operations.review_view(principal, workflow_id)}
 
         return read
 

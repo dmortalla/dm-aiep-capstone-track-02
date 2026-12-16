@@ -167,12 +167,24 @@ S12 (observability, evaluation, cost, and SLO) is implemented as one outcome-siz
 - **R3.** Preserved as an unresolved historical reference (owner decision D3). Its definition does not appear in any repository source read; it is not resolved, discarded, or invented.
 - **Not done.** No E4 and no E5 evidence: the live section of the evaluation report and the deployed SLO measurement are Not met. No exporter to Cloud Trace / Monitoring (proposed, Q-05, S14). No S13 or S14 work. The two S10 timing-sensitive tests are unchanged.
 
+## S13 candidate update (2026-12-15)
+
+S13 (Streamlit reviewer and operator interface) is implemented as one outcome-sized Builder candidate on baseline `eec9aa14113e4c921460da93172b513fe58b858e` (S01 to S12 formally closed, 12/14, Step 144 closeout), following the Step 145 contract and the owner-approved Step 146 assignment. It is deterministic only, uncommitted, and pending independent review and owner acceptance. No requirement is marked Verified here.
+
+- **UI (FR-09, UI-01 to UI-03).** `ui/app.py` (presentation only): mode banner, workflow list, approval queue, timeline, agent outputs with citations and evidence, policy decisions, approve and reject (plan and compensation), verification, audit. The sign-in selector uses local fixture identities only.
+- **Typed client and launcher.** `src/track2/client.py` (standard library, typed views, sanitized `ApiError`); `python -m track2.local_run` serves the existing WSGI API on loopback with a server-side pump and a deterministic offset clock and starts Streamlit (DEP-01).
+- **API.** One additive read-only route, `GET /v1/workflows/{id}/review` (workflow read permission, caller tenant). Existing routes and responses are unchanged.
+- **Dependency.** Streamlit 1.68.0 pinned (runtime) with its transitive set; `uv.lock` gained 27 packages and a lock-format header change made by the installed uv; no existing package version changed. `pip-audit` on the locked export found no advisory in Streamlit or its additions, but reported 30 advisories in the pre-existing, dev-only `filelock 4.2.10` (transitive via `pip-audit` to `cachecontrol[filecache]`, unchanged from the baseline lock). Under the owner-authorised Step 146.1 remediation that package was raised to `filelock 4.3.0` (the lowest version that clears all 30; one advisory clears at 4.2.12), the `uv.lock` package block for `filelock` is the only dependency change, and a second `pip-audit` of the locked export reports no known vulnerabilities. Nothing else was upgraded. The independent re-audit covers 74 applicable pinned packages in the locked export (184 total text lines including comments); it does not assert the absence of advisories outside that set.
+- **Reviewer correction (Step 146.1).** Approval and compensation clicks echo the binding retained from the previous UI render, rather than silently substituting a fresh plan. Server-side authorization and stale-binding rejection remain authoritative. Two regression cases cover both paths. Reciprocal Builder verification and owner acceptance remain pending.
+- **Evidence.** `tests/test_s13_*.py` (E2), `python -m track2.ui_demo` (independent E3 review recorded in the Step 146.1 report; corrected candidate pending reciprocal verification).
+- **Not done.** No E4 and no E5 evidence. No live provider call, cloud resource, or deployment. S14 remains. R3, the S10 timing-sensitive tests (unchanged), and the S14 orchestrator exception-telemetry assessment are carried forward.
+
 ## Summary
 
 | Item | State |
 |---|---|
-| Current story | S12 Observability, evaluation, cost, and SLO: Builder candidate, evaluation gate green after the owner-approved S07 fixture fix, pending independent review. S01 to S11 formally closed (Step 141 closeout, 11/14). |
-| Baseline | `main` at `f5175174c660462118e038a024b526311df1549a` (S11; also the private remote `main`) |
+| Current story | S13 Streamlit reviewer/operator interface: Builder candidate, pending independent review. S01 to S12 formally closed (Step 144 closeout, 12/14). |
+| Baseline | `main` at `eec9aa14113e4c921460da93172b513fe58b858e` (S12; also the private remote `main`) |
 | Application code | Deterministic platform through S11 (closed); S10 live adapters composed but never run live; S12 deterministic observability, evaluation, cost, and SLO candidate. |
 | Infrastructure or cloud resources | None. No cloud deployment is claimed. |
 | Architecture infographics (E0) | Two created: `docs/diagrams/enterprise-agentic-operations-platform.png` and `docs/diagrams/security-trust-boundaries-human-approval.png`. Reported by the owner on 2026-11-12 as independently visually reviewed (the Reviewer's record is not in this repository). Reproducibility check (`python3 docs/diagrams/generate_infographics.py --check`) passed. Reference design, not deployed. |
@@ -202,7 +214,7 @@ S12 (observability, evaluation, cost, and SLO) is implemented as one outcome-siz
 | S10 GCP and Vertex AI live adapters | Closed (C1 `c928f13`, C2 `17a61a0`, C3 `d1e134e`; Step 138 closeout `S10_ENGINEERING_CLOSEOUT=COMPLETE`; no E4) |
 | S11 Verification, compensation, and recovery | Closed (`f517517`; Step 141 closeout; deterministic only, no E4 or E5) |
 | S12 Observability, evaluation, cost, and SLO | Builder candidate (deterministic only; Step 143). Evaluation gate green after the owner-approved fixture fix; pending independent review |
-| S13 Streamlit reviewer/operator interface | Planned |
+| S13 Streamlit reviewer/operator interface | Builder candidate (deterministic only; Step 146). Pending independent review and owner acceptance |
 | S14 Deployment, adversarial acceptance, and release | Planned |
 
 ## Course deliverables

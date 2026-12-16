@@ -310,3 +310,29 @@ $env:PYTHONPATH = "src"
 - Telemetry in `src` uses the OpenTelemetry API only. Spans for intake, retrieval, tool calls, verification, and compensation (historical R-08) are composition-time wrappers (`observability.py`), installed when `compose_lifecycle_runtime` receives a tracer or meter. The SDK stays a dev-only dependency; no exporter is configured in source.
 - Targets (owner decision D1) and SLO definitions are in `docs/REQUIREMENTS.md` and `docs/SLO.md`. The price table is empty and versioned (D2): live usage is explicitly unpriced, never silently zero. Hard budgets are the accepted S10 call and token ceilings (D4). R3 remains an unresolved historical reference (D3).
 - Evidence index: `docs/EVIDENCE_INDEX.md`. Evidence classes for S12: E0 design (`docs/SLO.md`, `docs/ARCHITECTURE.md` section 12, the evidence index), E1 static checks, E2 deterministic tests (`tests/test_s12_*.py`), E3 candidate (the commands above, pending independent reproduction). E4 and E5 were not performed: the live section of the evaluation report and the deployed SLO measurement are Not met, with that reason.
+
+## S13 Streamlit reviewer and operator interface (Builder candidate)
+
+DETERMINISTIC — SIMULATED TARGET SYSTEM — NOT A LIVE PROVIDER. Not live-verified. Not deployed. Not production-ready. Identities are SYNTHETIC local fixture principals.
+
+One command starts the API and the UI on 127.0.0.1 only (Streamlit is a pinned runtime dependency; after `uv sync --locked` it is already in `.venv`):
+
+```powershell
+$env:PYTHONPATH = "src"
+.\.venv\Scripts\python.exe -m track2.local_run
+```
+
+Open `http://127.0.0.1:8501`. Press Ctrl+C in the same terminal to stop both. Options: `--port` (API, default 8765), `--ui-port` (default 8501), `--no-ui` (API only). There is no flag or variable that enables live mode; the launcher composes the deterministic runtime and refuses anything else. Streamlit runs headless with usage statistics off.
+
+The launcher seeds two SYNTHETIC workflows to `AWAITING_APPROVAL`: SCN-01 (`Payments API returning HTTP 503 errors`) and a second scaling incident. A server-side pump (the existing governed recovery path) dispatches an approved workflow to the simulated flow and verifies it independently; the UI does neither. Walkthrough:
+
+1. The banner shows the deterministic label. Pick the SCN-01 workflow: Timeline, Agent outputs (claims, citation labels, and the evidence behind them), Policy decisions, Approval, Verification, and Audit tabs.
+2. Sign in (sidebar) as `vera` (viewer) or `alice` (operator) and press Approve on the Approval tab: the server refuses with HTTP 403 and the UI shows that refusal. The button is not the control.
+3. Sign in as `avery` or `ari` (approvers) and press Approve: the workflow becomes `APPROVED`, then `VERIFIED`. Press Refresh if the state has not updated yet.
+4. Sign in as `bob` (tenant-b): no tenant-a workflow is visible.
+
+Boundaries: `ui/app.py` imports only `streamlit`, the standard library, `track2.client`, and `track2.contracts`. All data and actions go through the typed client (`src/track2/client.py`), which sends only a bearer token and the server-presented approval binding. The new read-only route `GET /v1/workflows/{id}/review` (workflow read permission, caller's tenant) supplies agent outputs, policy decisions, and verification. A deterministic offset clock (fixture start time plus elapsed seconds) keeps the fixture identities valid and the API rate limit from becoming permanent; a session therefore lasts about eleven hours.
+
+Reviewer-executable smoke demonstration (E3): `.\.venv\Scripts\python.exe -m track2.ui_demo` drives the real `ui/app.py` with Streamlit's headless `AppTest` against the real API on a loopback socket, walks SCN-01 through the UI, checks the viewer refusal, tenant isolation, a secret canary, and that no non-loopback connection is attempted, and writes `EVIDENCE/s13-ui-smoke.json` and `EVIDENCE/s13-ui-summary.md`. Two runs share one normalized digest.
+
+Limits: one local process; the identity selector exists only because the local profile uses fixture identities (real authentication is S14); the pump is local and synchronous; compensation approval uses the same panel but is not part of the demonstration walkthrough (covered by `tests/test_s13_ui.py`). S13 is pending independent review and owner acceptance.

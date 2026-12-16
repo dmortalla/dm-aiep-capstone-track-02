@@ -417,6 +417,67 @@ class SecureOperations:
         service = self._service()
         return self._stored(lambda: service.audit(self._tenant(evaluation), owned))
 
+    def review_view(
+        self, principal: VerifiedPrincipal, workflow_id: str
+    ) -> dict[str, object]:
+        """Read-only reviewer view of one workflow in the caller's tenant (S13).
+
+        Authorized as ``workflow.read``. Composes only existing sanitized
+        ``as_view`` forms (agent steps, policy decisions) plus a minimal
+        dispatch summary and the verification outcome. No MACs, keys,
+        callback tokens, provider references, or free-text errors.
+        """
+        evaluation = self._require(
+            principal,
+            Operation.WORKFLOW_READ,
+            ResourceRef(ResourceType.WORKFLOW, workflow_id),
+        )
+        owned = self._owned_workflow(evaluation)
+        tenant = self._tenant(evaluation)
+        service = self._service()
+
+        def build() -> dict[str, object]:
+            snapshot = service.get(tenant, owned)
+            agent_steps = [s.as_view() for s in service.agent_steps(tenant, owned)]
+            decisions = [d.as_view() for d in service.policy_decisions(tenant, owned)]
+            steps = [
+                {
+                    "plan_kind": row.plan_kind,
+                    "step_index": row.step_index,
+                    "action": row.action,
+                    "target": row.target,
+                    "status": row.status,
+                    "attempts": row.attempts,
+                }
+                for row in service.store.dispatch_steps(tenant, owned)
+            ]
+            outcome = None
+            for event in service.audit(tenant, owned):
+                if event.to_state is not None and event.to_state.value in (
+                    "VERIFIED",
+                    "VERIFICATION_FAILED",
+                    "COMPENSATED",
+                ):
+                    outcome = {
+                        "state": event.to_state.value,
+                        "reason": event.reason.value if event.reason else None,
+                        "recorded_at": event.recorded_at,
+                    }
+            return {
+                "workflow": snapshot.as_view(),
+                "agent_steps": agent_steps,
+                "policy_decisions": decisions,
+                "verification": {
+                    "outcome": outcome,
+                    "agent_steps": [
+                        s for s in agent_steps if s["agent_role"] == "verification"
+                    ],
+                    "dispatch_steps": steps,
+                },
+            }
+
+        return self._stored(build)
+
     def tenant_workflow_audit(
         self, principal: VerifiedPrincipal
     ) -> tuple[AuditEvent, ...]:
