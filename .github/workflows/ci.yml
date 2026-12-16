@@ -18,6 +18,7 @@ jobs:
       - run: uv run --no-sync ruff format --check src tests scripts
       - run: uv run --no-sync mypy src tests scripts
       - run: uv run --no-sync pytest --basetemp tests/.tmp
+      - run: uv run --no-sync python -m track2.evaluation --check
       - run: uv run --no-sync python -m compileall -q src tests
       - run: uv export --locked --no-emit-project --format requirements-txt --no-hashes | uv run --no-sync python -m pip_audit --requirement /dev/stdin --no-deps --disable-pip
       - run: uv run --no-sync python scripts/check_secrets.py

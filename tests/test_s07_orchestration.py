@@ -336,6 +336,7 @@ def test_orchestrator_and_telemetry_imports_are_confined() -> None:
                 "approvals.py",
                 "action_dispatch.py",
                 "power_automate.py",
+                "observability.py",
             }, relative
         assert not any(
             n.startswith(("opentelemetry.sdk", "opentelemetry.exporter"))

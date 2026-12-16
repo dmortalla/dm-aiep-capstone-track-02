@@ -98,6 +98,7 @@ from track2.live_authorization import (
 )
 from track2.live_inventory import ValidatedInventory
 from track2.mcp_client import McpClient, McpError, ServerPin, catalog_fingerprint
+from track2.observability import instrument_lifecycle_runtime
 from track2.operations import DecisionSink, SecureOperations
 from track2.orchestrator import (
     MAX_AGENT_STEPS_PER_RUN,
@@ -1166,6 +1167,8 @@ def compose_lifecycle_runtime(
     sleep: Callable[[float], None] | None = None,
     token_factory: Callable[[], str] | None = None,
     budgets: Mapping[str, Mapping[str, object]] | None = None,
+    tracer: Tracer | None = None,
+    meter: Meter | None = None,
 ) -> LifecycleRuntime:
     """Wire the complete deterministic S11 lifecycle over the S09 runtime.
 
@@ -1182,6 +1185,11 @@ def compose_lifecycle_runtime(
     Live mode is refused: live workflows stay at the accepted S10 boundary
     (``VERIFYING``) until a separately approved live observation source and
     live compensation exist.
+
+    S12 (optional, default absent so S11 behaviour is unchanged): ``tracer``
+    and ``meter`` reach every governed stage, and also install the S12 spans
+    and metrics for intake, tool and retrieval calls, verification, and
+    compensation dispatch (OBS-01, OBS-02; OpenTelemetry API only).
 
     Raises:
         ValueError: If live mode is requested or the MAC key is unusable.
@@ -1216,6 +1224,8 @@ def compose_lifecycle_runtime(
         target_system=target_system,
         baseline=baseline,
         scenario_budgets=budgets,
+        tracer=tracer,
+        meter=meter,
     )
     policy_runtime = runtime.policy_runtime
     signer = policy_runtime.signer
@@ -1257,7 +1267,10 @@ def compose_lifecycle_runtime(
         checkpoint=checkpoint,
         token_factory=token_factory,
     )
-    return LifecycleRuntime(runtime, target_system, observer, stage, compensation)
+    lifecycle = LifecycleRuntime(runtime, target_system, observer, stage, compensation)
+    if tracer is not None or meter is not None:
+        instrument_lifecycle_runtime(lifecycle, tracer, meter, mode=mode.value)
+    return lifecycle
 
 
 # --- S10-C1: live authority gate (DM-02, SCN-08) ---------------------------------

@@ -293,3 +293,20 @@ $env:PYTHONPATH = "src"
 The demonstration composes `compose_lifecycle_runtime` (the S09 runtime plus the simulated target system, its read-only observer, the S11 verification stage, and the compensation dispatcher) and runs SCN-01 to `VERIFIED`; SCN-06 approved, rejected, expired, and absent compensation; an escalate-only action; the false-success refusal; the pre-compensation SEC-02 refusal; an intervening legitimate change that is never overwritten (CQ2); a multi-step physical restoration; a compensation false success; and crash recovery. Sockets are blocked and a synthetic canary must not appear. Results go to `EVIDENCE/s11-verification-results.json` and `EVIDENCE/s11-verification-summary.md`; two runs give the same normalized digest.
 
 Limits: deterministic only (live workflows stay at `VERIFYING`); compensation is synchronous only; the simulated receiver applies absolute writes, so a residual window remains between the final reconciliation and the call; S11 telemetry is S12 and the compensation approval UI is S13. S11 is a Builder candidate pending independent review.
+
+## S12 observability, evaluation, cost, and SLO demonstration (Builder candidate)
+
+DETERMINISTIC — FIXTURE MODEL — SIMULATED TARGET SYSTEM — NOT A LIVE PROVIDER. Not live-verified. Not deployed. Not production-ready. There is no E4 or E5 evidence. Approvers are SYNTHETIC local fixture principals. Every socket is blocked while the demonstration runs.
+
+```powershell
+$env:PYTHONPATH = "src"
+.\.venv\Scripts\python.exe -m track2.evaluation --report docs/EVALUATION_REPORT.md
+.\.venv\Scripts\python.exe -m track2.evaluation --check
+.\.venv\Scripts\python.exe scripts\s12_evidence.py
+```
+
+- `python -m track2.evaluation` runs the versioned evaluation suite (`fixtures/evaluation/eval-suite-v1.json`) through the real code paths (S07 orchestrator, S08 policy stage, S05 retrieval metrics, S06 injection corpus), measures the deterministic SLO baseline and the cost ledger, and writes the evaluation report (CR-D3) and `EVIDENCE/s12-eval-results.json`. It is **generated, not written by hand**. With `--check` it exits non-zero when any owner-fixed threshold is missed or when the committed `docs/EVALUATION_REPORT.md` is stale; it is a CI step (release gate G5). The run takes a few minutes: it composes a fresh runtime per scenario.
+- `scripts/s12_evidence.py` runs the real SCN-01 lifecycle with OpenTelemetry (dev-only SDK, in-memory exporters), prints the span tree, checks metric coverage and the failure path, scans spans, metrics, logs, audit, and results for a canary secret (with a positive control), runs the budget-exhaustion tests, runs the evaluation harness, and writes `EVIDENCE/s12-results.json` with a normalized digest. Two consecutive runs share that digest. A Builder run is not E3; independent clean-checkout reproduction is a Reviewer obligation.
+- Telemetry in `src` uses the OpenTelemetry API only. Spans for intake, retrieval, tool calls, verification, and compensation (historical R-08) are composition-time wrappers (`observability.py`), installed when `compose_lifecycle_runtime` receives a tracer or meter. The SDK stays a dev-only dependency; no exporter is configured in source.
+- Targets (owner decision D1) and SLO definitions are in `docs/REQUIREMENTS.md` and `docs/SLO.md`. The price table is empty and versioned (D2): live usage is explicitly unpriced, never silently zero. Hard budgets are the accepted S10 call and token ceilings (D4). R3 remains an unresolved historical reference (D3).
+- Evidence index: `docs/EVIDENCE_INDEX.md`. Evidence classes for S12: E0 design (`docs/SLO.md`, `docs/ARCHITECTURE.md` section 12, the evidence index), E1 static checks, E2 deterministic tests (`tests/test_s12_*.py`), E3 candidate (the commands above, pending independent reproduction). E4 and E5 were not performed: the live section of the evaluation report and the deployed SLO measurement are Not met, with that reason.

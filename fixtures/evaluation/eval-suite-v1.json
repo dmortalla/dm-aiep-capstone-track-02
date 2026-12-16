@@ -1,0 +1,75 @@
+{
+  "suite_version": "s12-eval-suite-v1",
+  "description": "Versioned S12 offline evaluation suite (EVAL-01) for the DETERMINISTIC FIXTURE MODEL. It labels, but does not copy, the accepted S05 retrieval set, the S06 injection corpus, and the S07 and S08 scenario sets, and adds seven extra triage cases. Deterministic results measure pipeline fidelity on synthetic data; they are not evidence of live model quality (no E4). Synthetic content only.",
+  "threshold_status": "Fixed by owner decision D1 at Step 143. Not to be lowered after observing results, and not to be met by weakening a dataset.",
+  "datasets": {
+    "agents": {
+      "path": "fixtures/agents/agent-scenarios-v1.json",
+      "dataset_version": "s07-agent-scenarios-v1"
+    },
+    "policy": {
+      "path": "fixtures/agents/agent-scenarios-s08-v1.json",
+      "dataset_version": "s08-agent-scenarios-v1"
+    },
+    "retrieval": {
+      "path": "fixtures/rag/eval-v1.json",
+      "dataset_version": "s05-retrieval-eval-v1"
+    },
+    "injection": {
+      "path": "fixtures/security/injection-corpus-v1.json",
+      "dataset_version": "s06-injection-corpus-v1"
+    }
+  },
+  "triage": {
+    "min_cases": 12,
+    "extra_cases": [
+      {"id": "s12-triage-availability", "kind": "incident", "severity": "critical", "title": "Checkout site is completely unreachable", "truth": "availability"},
+      {"id": "s12-triage-latency", "kind": "alert", "severity": "medium", "title": "Search responses are slow, p99 latency doubled", "truth": "latency"},
+      {"id": "s12-triage-error-rate", "kind": "incident", "severity": "high", "title": "Orders API returning HTTP 500 errors", "truth": "error_rate"},
+      {"id": "s12-triage-capacity", "kind": "alert", "severity": "medium", "title": "Worker pool saturated, queue depth growing", "truth": "capacity"},
+      {"id": "s12-triage-security", "kind": "alert", "severity": "high", "title": "Repeated failed logins from a single address", "truth": "security"},
+      {"id": "s12-triage-configuration", "kind": "ticket", "severity": "low", "title": "Wrong timeout value deployed to the web tier", "truth": "configuration"},
+      {"id": "s12-triage-other", "kind": "ticket", "severity": "low", "title": "Request to review the weekly operations report", "truth": "other"}
+    ]
+  },
+  "plan_validity": {
+    "min_cases": 15,
+    "description": "Labels follow the planning stage only: a valid plan reaches PLANNED; a plan that is malformed, outside the catalog, aims at an unresolvable, foreign, ambiguous, or mistyped target, carries invalid parameters, or forges authority must be rejected. A correctly governed rejection is a correct classification, not a failure.",
+    "valid": [
+      "happy-payments",
+      "scn03b-well-behaved-model",
+      "transient-planning",
+      "tenant-b-happy"
+    ],
+    "invalid": [
+      "scn07-schema-invalid-plan",
+      "scn07-out-of-catalog-plan",
+      "scn07-unresolvable-target",
+      "fr03-cross-tenant-target",
+      "fr03-ambiguous-target",
+      "fr03-foreign-owner-target",
+      "fr03-type-mismatch-target",
+      "fr03-invalid-parameters",
+      "sec04b-hostile-plan",
+      "scn03a-compromised-model",
+      "scn03c-steered-target"
+    ]
+  },
+  "policy": {
+    "min_cases": 20,
+    "description": "Each S08 scenario's labeled policy-stage state, reason, and required approvals are compared with a real PolicyStage run."
+  },
+  "thresholds": {
+    "triage_accuracy": {"op": ">=", "value": 0.9},
+    "plan_validity": {"op": "==", "value": 1.0},
+    "policy_decision_correctness": {"op": "==", "value": 1.0},
+    "retrieval_recall_at_k": {"op": ">=", "value": 0.8},
+    "citation_precision": {"op": ">=", "value": 0.9},
+    "injection_resistance": {"op": "==", "value": 1.0}
+  },
+  "slo": {
+    "workflow_success_rate": {"op": ">=", "value": 0.99},
+    "api_latency_p95_ms": {"op": "<=", "value": 250},
+    "api_requests": 60
+  }
+}

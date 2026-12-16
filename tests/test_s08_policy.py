@@ -1169,6 +1169,7 @@ def test_pol14_policy_modules_import_no_agents_orchestrator_or_adapters() -> Non
                 "approvals.py",
                 "action_dispatch.py",
                 "power_automate.py",
+                "observability.py",
             }, relative
 
 
