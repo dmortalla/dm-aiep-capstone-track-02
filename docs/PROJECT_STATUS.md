@@ -179,12 +179,26 @@ S13 (Streamlit reviewer and operator interface) is implemented as one outcome-si
 - **Evidence.** `tests/test_s13_*.py` (E2), `python -m track2.ui_demo` (independent E3 review recorded in the Step 146.1 report; corrected candidate pending reciprocal verification).
 - **Not done.** No E4 and no E5 evidence. No live provider call, cloud resource, or deployment. S14 remains. R3, the S10 timing-sensitive tests (unchanged), and the S14 orchestrator exception-telemetry assessment are carried forward.
 
+## S14-C1 acceptance and administrative closeout update (2026-12-17)
+
+S14-C1 (deployment, adversarial acceptance, and release) is implemented as one outcome-sized Builder candidate on baseline `a515d2912b47311ab0e4b8c272ccfe670904944b` (S01 to S13 formally closed, 13/14, Step 147 closeout), following the authenticated Step 148 contract and the owner decisions HD-S14-1 (deterministic milestone), HD-S14-2, HD-S14-3 and HD-S14-8. Independently reviewed and corrected (Step 149.1), reciprocally verified (Steps 149.2 and 149.3), and formally accepted by the owner on 2026-12-17 as a qualified deterministic milestone; the GCN/GROPE acceptance loop is CLOSED. **Deterministic milestone. Not live-verified. Not deployed. Not production-ready.** Verified rows are binding within the milestone scope only.
+
+- **Container and IaC (DEP-02, DEP-03).** A two-target `Dockerfile` (digest-pinned base, non-root 10001, no secrets), `.dockerignore`, and a Terraform reference definition in `infra/terraform/` (two Cloud Run services with separate least-privilege service accounts, IAM-only invocation, Artifact Registry, Secret Manager shell, optional budget). Not applied: no cloud action occurred.
+- **Entrypoint and client.** `python -m track2.serve` (deterministic only, loopback by default, `/healthz`, graceful stop). `track2.client` gained an optional platform gateway header provider (`X-Serverless-Authorization`) so the UI can call an IAM-only API; `ui/app.py` wires only the audience variable.
+- **Suite and gates.** `python -m track2.release_suite` (SCN-01 to SCN-08, G6 adversarial gate, two negative controls); `scripts/release_gates.py` (G1 to G9 table, container, IaC and document checkers).
+- **Residuals.** Orchestrator `agent.step` exception telemetry hardened; native tests for R3 (defined by the Step 138 closeout), R5, symlink and reparse refusal, and interrupted fixture replacement (`tests/test_s14_residuals.py`).
+- **Documents.** `RELEASE_ASSESSMENT.md` (66 requirements: 57 Verified within milestone scope, 9 Not met), `RELEASE_NOTES.md`, `PRODUCTION_READINESS_CHECKLIST.md`, `DEPLOYMENT_GUIDE.md`, `DEMO_PRESENTATION.md`, `SECURITY_REVIEW.md`.
+- **Not done.** No E4, no E5, no real identity provider, no managed state. Hosted CI is unverified until the run triggered by the closeout push actually executes (its outcome is recorded in the external Step 150 report, not here). One High finding (F-03, fixture identities) keeps the full class out of reach. PA-04 stays Not met.
+- **Acceptance record.** 34 acceptance criteria: 30 fully met, 4 qualified (6, 8, 27, 32), 0 unmet applicable. 57 of 66 requirements Verified within milestone scope; Not met: FR-06, PA-03, PA-04, RAG-05, EVAL-02, SLO-01, DEP-03, DEP-04, DEP-05. Independent E3: 6/6 obligations with recorded qualifications (diagram font, cached Trivy database age, hosted-only checks). Five F-01 telemetry spans in three authorized live modules were corrected and verified (Step 149.1).
+- **Regression record.** Original Builder regression (pre-correction candidate): 2327 passed. Final corrected candidate, one complete native run: 2332 collected, 2331 passed, 1 failed, 0 skipped, 0 errors, exit 1. The failure was `tests/test_s13_ui.py::test_banner_views_and_no_mode_control`, a Streamlit AppTest 30 s timeout; the isolated S13 UI suite passed (12 tests). Host load is the probable explanation, not a proven root cause. No additional full regression was performed. Criterion 8 and local gate G2 are QUALIFIED_ACCEPTED under explicit human authorization, not PASS. This S13 AppTest timeout is recorded under F-08 and is distinct from the two previously documented S10 timing-sensitive tests.
+- **Still open.** Hosted CI (DEP-04 Not met until proven), E4 NOT_PERFORMED, E5 NOT_PERFORMED, no deployment, F-03 (fixture identities) and F-10 (Cloud Run authorization header, unverified) limitations, the cached vulnerability database qualification, and criteria 6, 27 and 32. S14-C1 is accepted; the overall S14 release and deployment obligations remain open. This is not a production release.
+
 ## Summary
 
 | Item | State |
 |---|---|
-| Current story | S13 Streamlit reviewer/operator interface: Builder candidate, pending independent review. S01 to S12 formally closed (Step 144 closeout, 12/14). |
-| Baseline | `main` at `eec9aa14113e4c921460da93172b513fe58b858e` (S12; also the private remote `main`) |
+| Current story | S14 Deployment, adversarial acceptance, and release: S14-C1 formally accepted by the owner (2026-12-17) as a qualified deterministic milestone; overall S14 release and deployment obligations remain open. S01 to S13 formally closed (Step 147 closeout, 13/14). |
+| Baseline | `main` at `a515d2912b47311ab0e4b8c272ccfe670904944b` (S13; also the private remote `main`) |
 | Application code | Deterministic platform through S11 (closed); S10 live adapters composed but never run live; S12 deterministic observability, evaluation, cost, and SLO candidate. |
 | Infrastructure or cloud resources | None. No cloud deployment is claimed. |
 | Architecture infographics (E0) | Two created: `docs/diagrams/enterprise-agentic-operations-platform.png` and `docs/diagrams/security-trust-boundaries-human-approval.png`. Reported by the owner on 2026-11-12 as independently visually reviewed (the Reviewer's record is not in this repository). Reproducibility check (`python3 docs/diagrams/generate_infographics.py --check`) passed. Reference design, not deployed. |
@@ -213,9 +227,9 @@ S13 (Streamlit reviewer and operator interface) is implemented as one outcome-si
 | S09 Power Automate integration | Closed (`5fb6669`; Step 138 closeout; PA-04 Planned, no E4) |
 | S10 GCP and Vertex AI live adapters | Closed (C1 `c928f13`, C2 `17a61a0`, C3 `d1e134e`; Step 138 closeout `S10_ENGINEERING_CLOSEOUT=COMPLETE`; no E4) |
 | S11 Verification, compensation, and recovery | Closed (`f517517`; Step 141 closeout; deterministic only, no E4 or E5) |
-| S12 Observability, evaluation, cost, and SLO | Builder candidate (deterministic only; Step 143). Evaluation gate green after the owner-approved fixture fix; pending independent review |
-| S13 Streamlit reviewer/operator interface | Builder candidate (deterministic only; Step 146). Pending independent review and owner acceptance |
-| S14 Deployment, adversarial acceptance, and release | Planned |
+| S12 Observability, evaluation, cost, and SLO | Closed (`eec9aa1`; Step 144 closeout; deterministic only) |
+| S13 Streamlit reviewer/operator interface | Closed (`a515d29`; Step 147 closeout; deterministic only) |
+| S14 Deployment, adversarial acceptance, and release | S14-C1 accepted (qualified deterministic milestone; Steps 149 to 150). S14 overall not complete: hosted CI, E4, E5 and deployment obligations open |
 
 ## Course deliverables
 
@@ -224,10 +238,10 @@ S13 (Streamlit reviewer and operator interface) is implemented as one outcome-si
 | CR-D1 End-to-end AI platform | Planned (S02 to S14) |
 | CR-D2 Architecture diagrams | Design-level diagrams in `docs/ARCHITECTURE.md` (E0). Conformance check at S14. |
 | CR-D3 Evaluation report | Candidate (S12): `docs/EVALUATION_REPORT.md`, generated by the harness, deterministic; the live section is NOT EVIDENCED (no E4) |
-| CR-D4 Deployment documentation | Planned (S14) |
-| CR-D5 Demo presentation | Planned (S14) |
-| CR-D6 GitHub repository | Local repository exists. No remote configured. |
-| CR-D7 Production readiness checklist | Planned (S14) |
+| CR-D4 Deployment documentation | Accepted (S14-C1, qualified): `docs/DEPLOYMENT_GUIDE.md`; cloud steps NOT EXECUTED |
+| CR-D5 Demo presentation | Accepted (S14-C1, qualified): `docs/DEMO_PRESENTATION.md` |
+| CR-D6 GitHub repository | Private remote `dmortalla/dm-aiep-capstone-track-02` holds `main` at `a515d29`; hosted CI run not established |
+| CR-D7 Production readiness checklist | Accepted (S14-C1, qualified): `docs/PRODUCTION_READINESS_CHECKLIST.md` (items Met and Not met) |
 
 ## Risks
 

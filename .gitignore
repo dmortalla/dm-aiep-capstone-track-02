@@ -25,3 +25,10 @@ EVIDENCE/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Terraform local state and plugins
+infra/terraform/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example

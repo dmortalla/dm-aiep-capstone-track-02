@@ -716,6 +716,8 @@ class Orchestrator:
                     "gen_ai.agent.name": role.value,
                 }
             ),
+            record_exception=False,
+            set_status_on_exception=False,
         ) as span:
             try:
                 output, plan_hash = (

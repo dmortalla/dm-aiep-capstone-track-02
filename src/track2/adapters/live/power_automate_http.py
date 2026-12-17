@@ -105,7 +105,13 @@ class SpanLike(Protocol):
 
 
 class TracerLike(Protocol):
-    def start_as_current_span(self, name: str) -> AbstractContextManager[SpanLike]: ...
+    def start_as_current_span(
+        self,
+        name: str,
+        *,
+        record_exception: bool = True,
+        set_status_on_exception: bool = True,
+    ) -> AbstractContextManager[SpanLike]: ...
 
 
 class CounterLike(Protocol):
@@ -122,7 +128,13 @@ class _NoTracer:
     def _span(self) -> Iterator[SpanLike]:
         yield _NoSpan()
 
-    def start_as_current_span(self, name: str) -> AbstractContextManager[SpanLike]:
+    def start_as_current_span(
+        self,
+        name: str,
+        *,
+        record_exception: bool = True,
+        set_status_on_exception: bool = True,
+    ) -> AbstractContextManager[SpanLike]:
         return self._span()
 
 
@@ -234,7 +246,9 @@ class HttpsFlowTransport:
             ActionTimeout: The deadline passed; the outcome is unknown.
             FlowTransportError: A connection or TLS fault.
         """
-        with self._tracer.start_as_current_span("pa.flow.send") as span:
+        with self._tracer.start_as_current_span(
+            "pa.flow.send", record_exception=False, set_status_on_exception=False
+        ) as span:
             span.set_attribute("track2.mode", "live")
             span.set_attribute("track2.provider", PROVIDER)
             try:

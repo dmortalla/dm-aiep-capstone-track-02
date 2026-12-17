@@ -9,18 +9,24 @@ sanitized status, code, and reason the server returned.
 
 import json
 import secrets
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
-from urllib.request import Request, build_opener
+from urllib.parse import quote, urlsplit
+from urllib.request import ProxyHandler, Request, build_opener
 
 from track2.contracts import Mode
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 FIXTURE_PREFIX = "local-fixture."
 MAX_RESPONSE_BYTES = 1_048_576
+METADATA_HOST = "metadata.google.internal"
+GATEWAY_HEADER = "X-Serverless-Authorization"
+"""The only extra header a provider may add (a platform ingress credential)."""
+MAX_TOKEN_BYTES = 8192
+TOKEN_REFRESH_SECONDS = 45 * 60
 
 
 class ApiError(Exception):
@@ -31,6 +37,69 @@ class ApiError(Exception):
         self.status = status
         self.code = code
         self.reason = reason
+
+
+HeadersProvider = Callable[[], Mapping[str, str]]
+
+
+def metadata_id_token_provider(
+    audience: str,
+    *,
+    opener: _Opener | None = None,
+    timeout: float = 2.0,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> HeadersProvider:
+    """A provider of the platform gateway header for an IAM-only service.
+
+    Cloud Run authenticates an invocation from a Google ID token. The
+    application keeps ``Authorization`` for its own bearer, so the platform
+    token travels in ``X-Serverless-Authorization``. The token comes from the
+    fixed metadata server host (plain HTTP, no proxy, bounded read), is cached
+    for 45 minutes, and never appears in an error, ``repr``, or log.
+
+    Raises:
+        ValueError: The audience is not a plain ``https`` service URL.
+    """
+    parts = urlsplit(audience)
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.query
+        or parts.fragment
+        or parts.username
+        or parts.password
+    ):
+        raise ValueError("Unsupported token audience")
+    transport: _Opener = opener or build_opener(ProxyHandler({}))  # type: ignore[assignment]
+    url = (
+        f"http://{METADATA_HOST}/computeMetadata/v1/instance/service-accounts/"
+        f"default/identity?audience={quote(audience, safe='')}"
+    )
+    state: dict[str, object] = {"token": None, "at": 0.0}
+
+    def provide() -> Mapping[str, str]:
+        token = state["token"]
+        age = monotonic() - float(state["at"])  # type: ignore[arg-type]
+        if not isinstance(token, str) or age >= TOKEN_REFRESH_SECONDS:
+            request = Request(url, headers={"Metadata-Flavor": "Google"})
+            try:
+                response = transport.open(request, timeout=timeout)
+                raw = response.read(MAX_TOKEN_BYTES + 1)
+            except URLError, OSError, HTTPError:
+                raise ApiError(0, "gateway_token_unavailable") from None
+            text = raw.decode("ascii", errors="ignore").strip()
+            if (
+                response.status != 200
+                or not text
+                or len(raw) > MAX_TOKEN_BYTES
+                or not text.replace(".", "").replace("-", "").replace("_", "").isalnum()
+            ):
+                raise ApiError(0, "gateway_token_unavailable")
+            state["token"], state["at"] = text, monotonic()
+            token = text
+        return {GATEWAY_HEADER: "Bearer " + str(token)}
+
+    return provide
 
 
 class _Response(Protocol):
@@ -131,6 +200,7 @@ class ApiClient:
         opener: _Opener | None = None,
         timeout: float = 10.0,
         key_source: Callable[[], str] | None = None,
+        headers_provider: HeadersProvider | None = None,
     ) -> None:
         """Create a client.
 
@@ -140,6 +210,8 @@ class ApiClient:
             opener: Injectable transport (tests); defaults to the stdlib opener.
             timeout: Per-request timeout in seconds.
             key_source: Idempotency key generator (tests).
+            headers_provider: Optional source of the platform gateway header
+                (``X-Serverless-Authorization`` only; any other name is refused).
 
         Raises:
             ValueError: Unsupported URL or malformed handle.
@@ -159,6 +231,7 @@ class ApiClient:
         self._opener: _Opener = opener or build_opener()  # type: ignore[assignment]
         self._timeout = timeout
         self._key = key_source or (lambda: "ui-" + secrets.token_hex(8))
+        self._headers = headers_provider
 
     # --- reads ---------------------------------------------------------------
 
@@ -266,6 +339,11 @@ class ApiClient:
     ) -> tuple[int, Mapping[str, object]]:
         data = None if body is None else json.dumps(body).encode("utf-8")
         headers = {"Authorization": "Bearer " + self._token}
+        if self._headers is not None:
+            extra = self._headers()
+            if set(extra) != {GATEWAY_HEADER}:
+                raise ApiError(0, "gateway_header_refused")
+            headers[GATEWAY_HEADER] = extra[GATEWAY_HEADER]
         if data is not None:
             headers["Content-Type"] = "application/json"
             headers["Idempotency-Key"] = self._key()

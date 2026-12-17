@@ -155,7 +155,13 @@ class SpanLike(Protocol):
 
 
 class TracerLike(Protocol):
-    def start_as_current_span(self, name: str) -> AbstractContextManager[SpanLike]: ...
+    def start_as_current_span(
+        self,
+        name: str,
+        *,
+        record_exception: bool = True,
+        set_status_on_exception: bool = True,
+    ) -> AbstractContextManager[SpanLike]: ...
 
 
 class CounterLike(Protocol):
@@ -172,7 +178,13 @@ class _NoTracer:
     def _span(self) -> Iterator[SpanLike]:
         yield _NoSpan()
 
-    def start_as_current_span(self, name: str) -> AbstractContextManager[SpanLike]:
+    def start_as_current_span(
+        self,
+        name: str,
+        *,
+        record_exception: bool = True,
+        set_status_on_exception: bool = True,
+    ) -> AbstractContextManager[SpanLike]:
         return self._span()
 
 
@@ -721,7 +733,9 @@ class LiveGate:
         self, provider: str, *, for_reservation: bool = False
     ) -> LiveAuthorizationRecord:
         """Verify the current record covers ``provider`` for this tenant."""
-        with self._tracer.start_as_current_span("live.authorize") as span:
+        with self._tracer.start_as_current_span(
+            "live.authorize", record_exception=False, set_status_on_exception=False
+        ) as span:
             span.set_attribute("track2.mode", "live")
             span.set_attribute(
                 "track2.provider", provider if provider in PROVIDERS else "unknown"
@@ -765,7 +779,9 @@ class LiveGate:
         record = self.check(provider, for_reservation=True)
         tenant_limit = record.budget
         run_limit = self._run_limit if self._run_limit is not None else tenant_limit
-        with self._tracer.start_as_current_span("live.budget.reserve") as span:
+        with self._tracer.start_as_current_span(
+            "live.budget.reserve", record_exception=False, set_status_on_exception=False
+        ) as span:
             span.set_attribute("track2.mode", "live")
             span.set_attribute("track2.provider", provider)
             try:

@@ -1,4 +1,4 @@
-name: S02 checks
+name: Release gates (S02 checks retained, S14 gates added)
 on: [push, pull_request]
 permissions:
   contents: read
@@ -22,3 +22,17 @@ jobs:
       - run: uv run --no-sync python -m compileall -q src tests ui
       - run: uv export --locked --no-emit-project --format requirements-txt --no-hashes | uv run --no-sync python -m pip_audit --requirement /dev/stdin --no-deps --disable-pip
       - run: uv run --no-sync python scripts/check_secrets.py
+      # --- S14 gates (deterministic milestone: G4, G6, G8, G9, documents) ---
+      - run: uv run --no-sync python -m track2.release_suite
+      - run: uv run --no-sync python -c "import sys; sys.path.insert(0, 'scripts'); import release_gates as g; r = g.gate_docs(); print(r); sys.exit(r[0] != 'PASS')"
+      - run: uv run --no-sync python -c "import sys, json; sys.path.insert(0, 'scripts'); import release_gates as g; e = g.run_container_checks(); print(json.dumps(e['images'], indent=1)); sys.exit(not (e['build_passed'] and e['scan_passed']))"
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.9.8'
+      - run: terraform -chdir=infra/terraform fmt -check -diff
+      - run: terraform -chdir=infra/terraform init -backend=false -input=false
+      - run: terraform -chdir=infra/terraform validate
+      - run: uv run --no-sync python -c "import sys; sys.path.insert(0, 'scripts'); import release_gates as g; r = g.gate_g9(); print(r); sys.exit(r[0] != 'PASS')"
+      # The diagram generator needs a system font; informational until confirmed on a hosted runner.
+      - run: uv run --no-sync python docs/diagrams/generate_infographics.py --check
+        continue-on-error: true

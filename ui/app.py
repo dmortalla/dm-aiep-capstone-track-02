@@ -13,7 +13,14 @@ from collections.abc import Mapping
 
 import streamlit as st
 
-from track2.client import ApiClient, ApiError, ApprovalRequestView, Me, Review
+from track2.client import (
+    ApiClient,
+    ApiError,
+    ApprovalRequestView,
+    Me,
+    Review,
+    metadata_id_token_provider,
+)
 from track2.contracts import Mode
 
 TITLE = "Enterprise Agentic Operations Platform"
@@ -257,7 +264,12 @@ def main() -> None:
         "Sign in as (local fixture identity)", HANDLES, key="identity"
     )
     st.sidebar.button("Refresh", key="refresh")
-    client = ApiClient(base_url, handle)
+    audience = os.environ.get("TRACK2_API_AUDIENCE", "")
+    client = ApiClient(
+        base_url,
+        handle,
+        headers_provider=metadata_id_token_provider(audience) if audience else None,
+    )
     me: Me | None = None
     try:
         me = client.me()

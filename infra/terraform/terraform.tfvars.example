@@ -1,0 +1,8 @@
+# Placeholders only. Copy to terraform.tfvars (git-ignored) and fill in.
+project_id         = "your-project-id"
+region             = "your-region"
+api_image          = "your-region-docker.pkg.dev/your-project-id/track2/track2-api@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+ui_image           = "your-region-docker.pkg.dev/your-project-id/track2/track2-ui@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+operator_members   = ["user:operator@example.com"]
+billing_account_id = ""
+budget_amount      = 10

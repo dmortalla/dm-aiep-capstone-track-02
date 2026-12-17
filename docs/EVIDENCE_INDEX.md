@@ -41,6 +41,29 @@ Step 146.1 independent review: `E:\ONEDRIVE-PERSONAL\TECHADEMY\EVIDENCE\module-1
 
 S13 reproduction: `python -m track2.ui_demo` (run twice, compare the normalized digest in `EVIDENCE/s13-ui-smoke.json`) and `python -m track2.local_run` for the interactive UI.
 
+## S14-C1 requirements (accepted qualified deterministic milestone)
+
+| Requirement | Status | Evidence (pointer) | Class | Open items |
+|---|---|---|---|---|
+| FR-10 (full suite), G4, G6 | Candidate | `python -m track2.release_suite` -> `EVIDENCE/s14-scenario-results.json` (SCN-01 to SCN-08, adversarial gate, negative controls); `tests/test_s14_release.py` | E3 pending independent reproduction | UI smoke is `python -m track2.ui_demo` |
+| DEP-02 | Candidate | `Dockerfile`; `python scripts/release_gates.py --run-containers` -> `EVIDENCE/s14-container.json` (build, non-root, layer scan, Trivy) | E1 | Reproduction by the Reviewer |
+| DEP-03 | Candidate (validate only) | `infra/terraform/*.tf`; `terraform fmt -check`, `validate`; policy script with 12 mutants | E1 | Applied half (E5) **Not met**; no credentialed plan |
+| DEP-04 | **Not met** (hosted run) | `.github/workflows/ci.yml`; `python scripts/release_gates.py` -> `EVIDENCE/s14-gates.json` | E1 to E3 local | Hosted Linux run not established |
+| DEP-05 | **Not met** (E5) | `docs/DEPLOYMENT_GUIDE.md` (all cloud commands NOT EXECUTED) | E3 | Needs a real deployment |
+| GOV-01, GOV-02, GOV-03 | Candidate | `docs/PRODUCTION_READINESS_CHECKLIST.md`, `docs/ARCHITECTURE.md` section 13, `docs/DEMO_PRESENTATION.md` | E0, E3 | Reviewer reproduction |
+| SEC-06 (d) | Candidate | layer, IaC and artifact scans with positive controls | E1, E2 | None |
+| Release assessment | Accepted (qualified) | `docs/RELEASE_ASSESSMENT.md`: 66 requirements, 57 Verified within milestone scope, 9 Not met | E0 + review | Owner acceptance 2026-12-17; binding within the milestone scope only |
+| Residuals | Closed by tests | `tests/test_s14_residuals.py` (telemetry, R3, R5, symlink, interrupted replacement) | E2 | Finding F-01 corrected in Step 149.1 (five spans in three adapter modules) and verified; see `docs/SECURITY_REVIEW.md` |
+
+E4 and E5 were not produced. Reproduction (Windows, repository root):
+
+```powershell
+$env:PYTHONPATH = "src"
+.\.venv\Scripts\python.exe -m track2.release_suite
+.\.venv\Scripts\python.exe -m track2.release_suite
+.\.venv\Scripts\python.exe scripts\release_gates.py --run-containers --regression-log EVIDENCE\s14-regression.log --strict
+```
+
 ## Reproduction commands (Windows, from the repository root)
 
 ```powershell
@@ -64,4 +87,14 @@ For an independent E3 reproduction: clean clone of the reference commit, `uv syn
 4. **COST-01 live estimate: Not met by design.** The production price table is empty and versioned (owner decision D2). Live usage is unpriced, never zero.
 5. **R3: unresolved historical reference** (owner decision D3). Named as an S12 residual in earlier status entries, but its definition is not in any repository source. Not resolved, not discarded, not invented.
 6. **Closed in S12:** Q7 (the token-total regression test for the Vertex usage accounting); R-08 remediated (the historical record stands).
-7. **Timing-sensitive tests.** The two accepted S10 timing-sensitive tests are unchanged. The S12 API-latency target is generous and its unit tests use an injected clock.
+7. **Timing-sensitive tests.** The two accepted S10 timing-sensitive tests are unchanged. A separate S13 AppTest 30 s timeout (F-08) occurred once in the final complete regression and passed in the isolated S13 UI suite (12 passed); host load is probable, not proven. The S12 API-latency target is generous and its unit tests use an injected clock.
+
+### Step 149.1 independent Reviewer/Corrector
+
+External report: `module-11-track-02-s14-c1-step149.1-codex-reviewer.md` in the owner-designated Track 2 evidence directory. Local verification artifacts: `EVIDENCE/step1491/`. The report binds corrections, E3 reference identity, individual requirement and acceptance dispositions, and raw-byte manifests. F-01 remediation changed the candidate; reciprocal verification and owner acceptance are now complete (see below). No E4 or E5 is claimed.
+
+### Steps 149.2, 149.3 and 150 (reciprocal verification, acceptance and administrative closeout)
+
+External reports in the owner-designated Track 2 evidence directory: `module-11-track-02-s14-c1-step149.2-claude-reciprocal.md` (5584 bytes, SHA-256 `3d778ac572fae368c0963bfead21f811978296de49e754e89b2297d7bc4a581a`), `module-11-track-02-s14-c1-step149.3-claude-closeout.md` (5452 bytes, SHA-256 `090a19367163c7b5da332462cdf2ca2d3038d88e88803643db507b0b7a76adb4`) and the Step 150 administrative closeout report (commit SHA, hosted CI outcome). Accepted candidate identity: changed manifest `c599480b5a399c06a3d26da37c3bf27cfd8bca4499cad83164be36e385b9c81b` (35 files), full inventory `c21105191417f66a6a07e75e326bdddf40cea81f56ba521c2abaf0f4787ccbe8` (162 files). The documentation-reconciled closeout candidate has its own manifests in the Step 150 report.
+
+Original Builder regression (pre-correction candidate): 2327 passed. Final corrected candidate, one complete native run: 2332 collected, 2331 passed, 1 failed, 0 skipped, 0 errors, exit 1. The failure was `tests/test_s13_ui.py::test_banner_views_and_no_mode_control`, a Streamlit AppTest 30 s timeout; the isolated S13 UI suite passed (12 tests). Host load is the probable explanation, not a proven root cause. No additional full regression was performed. Criterion 8 and local gate G2 are QUALIFIED_ACCEPTED under explicit human authorization, not PASS. Recorded as F-08; E4 and E5 are NOT_PERFORMED.

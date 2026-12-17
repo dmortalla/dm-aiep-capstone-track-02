@@ -336,3 +336,35 @@ Boundaries: `ui/app.py` imports only `streamlit`, the standard library, `track2.
 Reviewer-executable smoke demonstration (E3): `.\.venv\Scripts\python.exe -m track2.ui_demo` drives the real `ui/app.py` with Streamlit's headless `AppTest` against the real API on a loopback socket, walks SCN-01 through the UI, checks the viewer refusal, tenant isolation, a secret canary, and that no non-loopback connection is attempted, and writes `EVIDENCE/s13-ui-smoke.json` and `EVIDENCE/s13-ui-summary.md`. Two runs share one normalized digest.
 
 Limits: one local process; the identity selector exists only because the local profile uses fixture identities (real authentication is S14); the pump is local and synchronous; compensation approval uses the same panel but is not part of the demonstration walkthrough (covered by `tests/test_s13_ui.py`). S13 is pending independent review and owner acceptance.
+
+## S14 deployment, adversarial acceptance, and release (S14-C1, accepted as a qualified deterministic milestone)
+
+**Deterministic milestone. Not live-verified. Not deployed. Not production-ready.** Everything below is deterministic. No cloud resource exists, no live provider was called, and the Terraform and deployment guide steps were not executed.
+
+From a clean checkout (`uv sync --locked` already done; Windows PowerShell from the repository root):
+
+```powershell
+$env:PYTHONPATH = "src"
+.\.venv\Scripts\python.exe -m track2.release_suite
+```
+
+One command runs SCN-01 to SCN-08 through the accepted demonstrations (no keys, no provider access), applies the adversarial gate (G6) and writes `EVIDENCE/s14-scenario-results.json` and `EVIDENCE/s14-scenario-summary.md`. It takes a few minutes. Run it twice: the normalized digest is the same. The UI smoke slice of SCN-01 is `python -m track2.ui_demo`; the interactive console is `python -m track2.local_run` (DEP-01).
+
+Gates and containers:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\release_gates.py --run-containers --regression-log EVIDENCE\s14-regression.log --strict
+```
+
+The gate table covers G1 to G9 (G10 and G11 are not applicable to a milestone). `--run-containers` needs Docker: it builds both `Dockerfile` targets (`api`, `ui`), verifies the non-root user, scans the layers for secrets, and scans vulnerabilities with a digest-pinned Trivy image. `--regression-log` is the log of the single-invocation regression:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest --basetemp tests/.tmp -q -p no:cacheprovider
+```
+
+`--basetemp tests/.tmp` is required (a session fixture refuses any other location). The regression takes about forty minutes and two S10 tests are timing-sensitive, so run it alone.
+
+Container entrypoint: `python -m track2.serve` serves the deterministic API (loopback by default; a non-loopback bind needs `TRACK2_BIND_ALL=1` and `TRACK2_ACK_FIXTURE_IDENTITIES=1`; any non-deterministic mode is refused). The local fixture identities are not authentication: the reference deployment is acceptable only behind IAM-only ingress. Infrastructure is defined in `infra/terraform/` (validate only; `terraform apply` was not run). See `docs/DEPLOYMENT_GUIDE.md`, `docs/RELEASE_ASSESSMENT.md` (66 requirements: 57 proposed Verified, 9 Not met), `docs/RELEASE_NOTES.md`, `docs/PRODUCTION_READINESS_CHECKLIST.md`, `docs/DEMO_PRESENTATION.md` and `docs/SECURITY_REVIEW.md`.
+
+Limits: fixture identities, ephemeral SQLite on one instance, single-threaded server, no managed secrets or tracing export, hosted CI unverified until the run actually executes, no E4 or E5. S14-C1 was independently reviewed and accepted by the owner on 2026-12-17 as a qualified deterministic milestone (the overall S14 release and deployment obligations remain open). Final-candidate regression: 2332 collected, 2331 passed, 1 failed (an S13 AppTest timeout, F-08; the isolated S13 UI suite passed, 12 tests); criterion 8 and G2 are QUALIFIED_ACCEPTED, not PASS.
+

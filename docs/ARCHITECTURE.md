@@ -487,6 +487,24 @@ flowchart TB
 - Release gates and release classes are in [DEFINITION_OF_DONE.md](DEFINITION_OF_DONE.md#release-gates). G10 (live-provider verification) and G11 (deployed-operation verification) are blocking for a full production-ready release, and a release without them is a deterministic milestone only.
 - No cloud resources are created until S14 (or S10 for live adapters), and only with the owner's approval (DEP-06).
 
+### 13.1 S14-C1 as-built deployment and conformance (Builder candidate, deterministic milestone)
+
+Nothing below is applied or deployed (no E5). The reference is defined in `infra/terraform/` and built by the `Dockerfile` (targets `api` and `ui`). The two diagrams in `docs/diagrams/` are reference designs (E0) and are byte-unchanged.
+
+| Element in the deployment view | As built | Conformance |
+|---|---|---|
+| Cloud Run: Streamlit UI (`ui-sa`) | `track2-ui` service, `ui` image target, its own service account holding only log writer and invoker on the API service | Matches (defined, not applied) |
+| Cloud Run: API and workers (`api-sa`) | `track2-api` service, `api` image target running `python -m track2.serve`; the recovery pump runs in the same process; one instance, concurrency 1 | Matches in shape; deviation: no separate workers |
+| UI cannot reach the database, secrets or providers | `ui-sa` has no secret, database or provider role (policy script, 12 rejected mutants) | Matches |
+| Authenticated API calls | Cloud Run IAM-only ingress plus the application bearer; the UI sends the platform token in `X-Serverless-Authorization` | Deviation: application identities are local fixture identities (finding F-03); header behavior unverified (F-10) |
+| Cloud SQL PostgreSQL (state, audit, pgvector) | Not implemented; ephemeral SQLite on the instance | **Deviation** (PR-14) |
+| Secret Manager | One secret shell with per-secret access for `api-sa`; the application does not read it | **Deviation** (PR-15) |
+| Vertex AI | Not reachable: `track2.serve` refuses live mode | **Deviation** by design (E4 not performed) |
+| Cloud Trace / Monitoring / Logging | Logging only (structured redacted logs); no exporter | **Deviation** (PR-16) |
+| Artifact Registry | Repository defined; images referenced by digest | Matches (defined, not applied) |
+| Signal sources, MCP servers, Power Automate, targets | Fixture signal submitter, in-process fixture MCP server, simulator and simulated target system | **Deviation** by design (deterministic) |
+| Release gates G1 to G11 | `scripts/release_gates.py` and `.github/workflows/ci.yml`; G10 and G11 not applicable to a milestone | Matches `docs/DEFINITION_OF_DONE.md` |
+
 ## 14. Planned repository layout (proposed, finalized in S02)
 
 ```text

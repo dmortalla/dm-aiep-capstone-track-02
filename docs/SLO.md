@@ -35,7 +35,7 @@ Status: **Implemented, deterministic baseline only.** The targets below are proj
 |---|---|---|
 | SLO definitions and method (this document) | E0 | Done |
 | Deterministic baseline measurement | E3 (E2 for the mechanics) | Builder-run; independent clean-checkout reproduction is a Reviewer obligation |
-| Deployed measurement | E5 | **Not met**: nothing is deployed; S14 |
+| Deployed measurement | E5 | **Not met**: nothing is deployed. S14-C1 is a deterministic milestone with no E5; the procedure to obtain it is `docs/DEPLOYMENT_GUIDE.md` (NOT EXECUTED) |
 
 ## What would change a target
 

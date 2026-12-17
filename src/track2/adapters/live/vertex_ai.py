@@ -215,7 +215,13 @@ class _NoTracer:
     def _span(self) -> Iterator[SpanLike]:
         yield _NoSpan()
 
-    def start_as_current_span(self, name: str) -> AbstractContextManager[SpanLike]:
+    def start_as_current_span(
+        self,
+        name: str,
+        *,
+        record_exception: bool = True,
+        set_status_on_exception: bool = True,
+    ) -> AbstractContextManager[SpanLike]:
         return self._span()
 
 
@@ -337,7 +343,9 @@ class VertexAgentModel(_Base):
 
     def complete(self, request: ModelRequest) -> ModelReply:
         """One authorized, budget-reserved generation request."""
-        with self._tracer.start_as_current_span("vertex.generate") as span:
+        with self._tracer.start_as_current_span(
+            "vertex.generate", record_exception=False, set_status_on_exception=False
+        ) as span:
             span.set_attribute("track2.mode", "live")
             span.set_attribute("track2.provider", PROVIDER)
             try:
@@ -520,7 +528,9 @@ class VertexEmbedding(_Base):
         Any failure raises; the S05 retrieval path turns query-time faults
         into ``RetrievalUnavailable`` and ingest-time faults fail composition.
         """
-        with self._tracer.start_as_current_span("vertex.embed") as span:
+        with self._tracer.start_as_current_span(
+            "vertex.embed", record_exception=False, set_status_on_exception=False
+        ) as span:
             span.set_attribute("track2.mode", "live")
             span.set_attribute("track2.provider", PROVIDER)
             try:
