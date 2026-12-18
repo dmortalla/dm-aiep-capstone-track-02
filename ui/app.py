@@ -8,8 +8,10 @@ decides nothing, and has no control that could change the execution mode.
 Run with ``python -m track2.local_run`` (starts the API and this app).
 """
 
+import base64
 import os
 from collections.abc import Mapping
+from pathlib import Path
 
 import streamlit as st
 
@@ -29,6 +31,149 @@ DETERMINISTIC_LABEL = "DETERMINISTIC — SIMULATED TARGET SYSTEM — NOT A LIVE 
 HANDLES = ("alice", "avery", "ari", "vera", "adam", "bob")
 AWAITING = "AWAITING_APPROVAL"
 AWAITING_COMPENSATION = "AWAITING_COMPENSATION_APPROVAL"
+# Approved DM AI Engineering artwork, resolved beside this source file.
+ASSETS = Path(__file__).resolve().parent / "assets"
+TECHNOLOGIES = (
+    "Python",
+    "Streamlit",
+    "Bounded agents",
+    "MCP tools",
+    "Cited retrieval",
+    "SQLite",
+    "OpenTelemetry",
+    "Power Automate (simulated)",
+    "Docker",
+    "Terraform",
+)
+# Approved presentation. Base colors live in .streamlit/config.toml; this covers
+# only what the theme cannot express. Static markup: no user or API data enters it.
+STYLE = """<style>
+.dm-eyebrow {color:#A3B8D0; font-size:0.8rem; font-weight:600; letter-spacing:0.08em;
+  text-transform:uppercase; margin:0}
+.dm-byline {color:#C5CBD5; font-size:1.05rem; line-height:1.6; max-width:52rem; margin:0}
+.dm-label {color:#A3B8D0; font-size:0.75rem; font-weight:600; letter-spacing:0.08em;
+  text-transform:uppercase; margin:0 0 0.5rem 0}
+.dm-tech {border-top:1px solid #303640; border-bottom:1px solid #303640; padding:0.75rem 0}
+.dm-chips {display:flex; flex-wrap:wrap; gap:0.5rem; list-style:none;
+  margin:0 !important; padding:0 !important}
+.dm-chips li {background:#202632; color:#E0E6F0; border:1px solid #303640; border-radius:999px;
+  font-size:0.85rem; padding:0.2rem 0.75rem; margin:0 !important}
+.dm-footer {display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+  gap:1rem 2rem; background:#000f1f; border:1px solid #1565A8; border-radius:0.75rem;
+  padding:0.75rem 1.25rem}
+.dm-brand {display:flex; align-items:center; gap:1rem}
+.dm-brand img {width:103px; height:auto}
+.dm-name {color:#FFFFFF; font-weight:700; font-size:1.2rem; line-height:1.4;
+  border-left:1px solid #1565A8; padding-left:1rem}
+.dm-name span {display:block; color:#C5CBD5; font-weight:400; font-style:italic;
+  font-size:1.05rem}
+.dm-links {display:flex; flex-wrap:wrap; gap:0.75rem 1.75rem}
+.dm-footer a {display:inline-flex; align-items:center; gap:0.5rem; color:#33CCFF !important;
+  font-size:1.15rem; font-weight:600; line-height:1.5; text-decoration:underline}
+.dm-footer a:hover {color:#FFFFFF !important}
+.dm-footer a:focus-visible {outline:2px solid #33CCFF; outline-offset:4px}
+.dm-footer a img {width:1.5rem; height:1.5rem}
+</style>"""
+# Fixed author destinations and icon paths for the footer.
+FOOTER_LINKS = (
+    (
+        "GitHub",
+        "https://github.com/dmortalla/dm-aiep-capstone-track-02",
+        (
+            "M12 .5a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.3-1.8-1.3-1.8"
+            "-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6"
+            "-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2"
+            "a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2"
+            " 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .5z"
+        ),
+    ),
+    (
+        "LinkedIn",
+        "https://www.linkedin.com/in/darrell-mortalla-77857012a",
+        (
+            "M3 9h4v12H3zM5 3a2.3 2.3 0 1 1 0 4.6A2.3 2.3 0 0 1 5 3zm5 6h3.8v1.7"
+            "c.5-1 1.8-2 3.8-2 4 0 4.7 2.6 4.7 6V21h-4v-5.6c0-1.3 0-3-1.9-3"
+            "s-2.2 1.4-2.2 2.9V21h-4z"
+        ),
+    ),
+    (
+        "Portfolio",
+        "https://dmortalla.dev",
+        (
+            "M9 3h6a2 2 0 0 1 2 2v1h3a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8"
+            "a2 2 0 0 1 2-2h3V5a2 2 0 0 1 2-2zm0 3h6V5H9z"
+        ),
+    ),
+)
+
+
+def icon_uri(path: str) -> str:
+    """Encode one fixed icon path; Streamlit's sanitizer removes inline SVG."""
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#33CCFF">'
+        f'<path d="{path}"/></svg>'
+    )
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("ascii")).decode(
+        "ascii"
+    )
+
+
+def brand_footer() -> None:
+    """Render the author signature from fixed values and the local logo only."""
+    logo = base64.b64encode((ASSETS / "ad-astra-logo.png").read_bytes()).decode("ascii")
+    links = "".join(
+        f'<a href="{url}" target="_blank" rel="noopener noreferrer">'
+        f'<img src="{icon_uri(icon)}" alt="">{label}</a>'
+        for label, url, icon in FOOTER_LINKS
+    )
+    st.html(
+        '<footer class="dm-footer"><div class="dm-brand">'
+        f'<img src="data:image/png;base64,{logo}" alt="DM Ad Astra logo">'
+        '<div class="dm-name">Darrell Mortalla<span>Independent AI Engineering</span></div>'
+        f'</div><nav class="dm-links" aria-label="Author links">{links}</nav></footer>'
+    )
+
+
+def _header() -> None:
+    """Brand artwork and product identity, from fixed values only."""
+    st.html(STYLE)
+    st.image(
+        str(ASSETS / "brand-header.png"),
+        width="stretch",
+        output_format="PNG",
+        alt="DM AI Engineering. Enterprise AI/ML and Agentic Systems. "
+        "Reliability, Safety, Observability.",
+    )
+    st.html(
+        '<p class="dm-eyebrow">AI Operations Automation &middot; '
+        "Human-Governed Agents</p>"
+    )
+    st.title(TITLE)
+
+
+def _overview() -> None:
+    """What the platform does and what it is built with."""
+    st.html(
+        '<p class="dm-byline">Triage, plan and execute operational incidents with '
+        "bounded agents, exact-plan human approval, independent verification and a "
+        "complete audit trail.</p>"
+    )
+    st.html(
+        '<div class="dm-tech"><p class="dm-label">Platform technologies</p>'
+        '<ul class="dm-chips">'
+        + "".join(f"<li>{name}</li>" for name in TECHNOLOGIES)
+        + "</ul></div>"
+    )
+
+
+def _footer() -> None:
+    """Academic attribution and author signature, outside all tab content."""
+    st.divider()
+    st.caption(
+        "Developed from Techademy AI Engineering program requirements. "
+        "Independent implementation, engineering enhancements, and deployment."
+    )
+    brand_footer()
 
 
 def _refusal(error: ApiError) -> str:
@@ -186,7 +331,13 @@ def _decision_panel(client: ApiClient, workflow_id: str, status: str) -> None:
         )
         st.rerun()
     except ApiError as error:
-        st.session_state["flash"] = ("error", _refusal(error))
+        st.session_state["flash"] = (
+            "error",
+            "Decision outcome is unknown; it may already have been applied. "
+            "Use Refresh and review the workflow and audit before deciding again."
+            if not error.status or error.code == "invalid_response"
+            else _refusal(error),
+        )
         st.rerun()
 
 
@@ -255,15 +406,22 @@ def _workflow_view(client: ApiClient, workflow_id: str, status: str) -> None:
         )
 
 
-def main() -> None:
-    """Render the reviewer and operator console."""
-    st.set_page_config(page_title=TITLE, layout="wide")
-    st.title(TITLE)
+def _console() -> None:
+    """Session controls, mode banner, workflow lists and the selected workflow."""
+    # The mode banner stays directly under the title; it is filled once the
+    # server has answered for the identity chosen below.
+    banner = st.empty()
+    _overview()
     base_url = os.environ.get("TRACK2_API_URL", "http://127.0.0.1:8765")
-    handle = st.sidebar.selectbox(
-        "Sign in as (local fixture identity)", HANDLES, key="identity"
-    )
-    st.sidebar.button("Refresh", key="refresh")
+    controls = st.container(border=True)
+    with controls:
+        picker, action = st.columns([3, 1], vertical_alignment="bottom")
+        handle = picker.selectbox(
+            "Sign in as (local fixture identity)", HANDLES, key="identity"
+        )
+        action.button(
+            "Refresh", key="refresh", icon=":material/refresh:", width="stretch"
+        )
     audience = os.environ.get("TRACK2_API_AUDIENCE", "")
     client = ApiClient(
         base_url,
@@ -274,12 +432,14 @@ def main() -> None:
     try:
         me = client.me()
     except ApiError as error:
-        _banner(None)
+        with banner:
+            _banner(None)
         st.error(_refusal(error) if error.status else "The API is not reachable.")
-        st.stop()
+        return
     assert me is not None
-    _banner(me.mode)
-    st.sidebar.caption(f"{me.principal_id} · {me.kind} · {me.tenant_id}")
+    with banner:
+        _banner(me.mode)
+    controls.caption(f"{me.principal_id} · {me.kind} · {me.tenant_id}")
     flash = st.session_state.pop("flash", None)
     if flash is not None:
         (st.success if flash[0] == "ok" else st.error)(flash[1])
@@ -287,7 +447,7 @@ def main() -> None:
         _, workflows = client.list_workflows()
     except ApiError as error:
         st.error(_refusal(error))
-        st.stop()
+        return
     left, right = st.columns(2)
     with left:
         st.markdown("### Workflows")
@@ -305,10 +465,31 @@ def main() -> None:
     if not workflows:
         st.caption("No workflows are visible to this identity.")
         return
-    labels = {f"{w.workflow_id} — {w.status}": w for w in workflows}
-    choice = st.selectbox("Open workflow", list(labels), key="workflow")
-    selected = labels[choice]
+    by_id = {w.workflow_id: w for w in workflows}
+    workflow_ids = list(by_id)
+    # Widget state is discarded when an unreachable-API render omits it.
+    # Keep the selection separately, and restore only from this caller's list.
+    previous = st.session_state.get("selected-workflow")
+    choice = st.selectbox(
+        "Open workflow",
+        workflow_ids,
+        index=workflow_ids.index(previous) if previous in workflow_ids else 0,
+        format_func=lambda value: f"{value} — {by_id[value].status}",
+        key="workflow",
+    )
+    st.session_state["selected-workflow"] = choice
+    selected = by_id[choice]
     _workflow_view(client, selected.workflow_id, selected.status)
+
+
+def main() -> None:
+    """Render the reviewer and operator console."""
+    st.set_page_config(
+        page_title=TITLE, page_icon=str(ASSETS / "favicon.png"), layout="wide"
+    )
+    _header()
+    _console()
+    _footer()
 
 
 main()

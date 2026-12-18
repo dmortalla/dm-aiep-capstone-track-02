@@ -20,9 +20,11 @@ a normalized digest that two runs must share) and ``EVIDENCE/s13-ui-summary.md``
 Workflow identifiers are random per run and are not written to the results.
 """
 
+import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import sys
@@ -32,7 +34,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Event, Thread
-from typing import Any
+from typing import Any, TextIO
 from wsgiref.types import StartResponse, WSGIApplication, WSGIEnvironment
 
 from streamlit.testing.v1 import AppTest
@@ -184,10 +186,11 @@ def rendered_text(app: AppTest) -> str:
             parts.append(str(to_string()))
         proto = getattr(node, "proto", None)
         if proto is not None:
-            parts.append(str(proto))
+            # Embedded images are base64 noise that could satisfy a short needle.
+            parts.append(re.sub(r"data:image/[^\"' )>]+", "data:image", str(proto)))
 
     walk(app.main)
-    walk(app.sidebar)
+    walk(app.sidebar)  # expected empty: the UI has no sidebar
     return "\n".join(parts)
 
 
@@ -197,15 +200,14 @@ def contains_canary(text: str) -> bool:
 
 
 def select_identity(app: AppTest, handle: str) -> AppTest:
-    """Switch the sidebar identity (the server decides what it may do)."""
-    return app.sidebar.selectbox(key="identity").select(handle).run()
+    """Switch the signed-in identity (the server decides what it may do)."""
+    return app.selectbox(key="identity").select(handle).run()
 
 
 def open_workflow(app: AppTest, workflow_id: str) -> AppTest:
     """Open one workflow in the detail view."""
     box = app.selectbox(key="workflow")
-    label = next(o for o in box.options if o.startswith(workflow_id))
-    return box.select(label).run()
+    return box.select(workflow_id).run()
 
 
 def errors(app: AppTest) -> list[str]:
@@ -373,7 +375,24 @@ def _state(h: UiHarness, workflow_id: str) -> str:
 
 
 def run(output: Path, *, runtime_dir: Path | None = None) -> bool:
-    """Run the demonstration and write the results and summary files."""
+    """Run once, refusing to replace either existing evidence artifact."""
+    summary = output.parent / SUMMARY_NAME
+    if output.exists() or summary.exists() or output.resolve() == summary.resolve():
+        raise FileExistsError("Use a new run-specific evidence directory")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # Exclusive creation also closes the check/create race. A failed run may
+    # leave reserved empty files; these are never represented as passing evidence.
+    with (
+        output.open("x", encoding="utf-8") as result_file,
+        summary.open("x", encoding="utf-8") as summary_file,
+    ):
+        return _run(result_file, summary_file, runtime_dir=runtime_dir)
+
+
+def _run(
+    result_file: TextIO, summary_file: TextIO, *, runtime_dir: Path | None
+) -> bool:
+    """Execute against isolated runtime state after reserving evidence paths."""
     EVIDENCE.mkdir(exist_ok=True)
     work = runtime_dir or Path(tempfile.mkdtemp(prefix="s13-ui-demo-", dir=EVIDENCE))
     checks: list[dict[str, object]] = []
@@ -410,15 +429,14 @@ def run(output: Path, *, runtime_dir: Path | None = None) -> bool:
         "overall": "PASS" if passed else "FAIL",
     }
     results["normalized_digest"] = normalized_digest(results)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    result_file.write(json.dumps(results, indent=2) + "\n")
     lines = [f"# S13 UI smoke ({results['overall']})", "", LABEL, ""]
     lines += [
         f"- {'PASS' if c['passed'] else 'FAIL'} `{c['id']}` {c['title']} ({c['requirement']})"
         for c in checks
     ]
     lines += ["", f"normalized digest: `{results['normalized_digest']}`", ""]
-    (output.parent / SUMMARY_NAME).write_text("\n".join(lines), encoding="utf-8")
+    summary_file.write("\n".join(lines))
     print(
         f"overall={results['overall']} ({results['passed']}/{results['total']} checks)"
     )
@@ -427,4 +445,6 @@ def run(output: Path, *, runtime_dir: Path | None = None) -> bool:
 
 
 if __name__ == "__main__":
-    sys.exit(0 if run(DEFAULT_OUTPUT) else 1)
+    parser = argparse.ArgumentParser(description=LABEL)
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    sys.exit(0 if run(parser.parse_args().output) else 1)

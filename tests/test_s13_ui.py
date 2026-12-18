@@ -1,17 +1,18 @@
 """S13 Streamlit UI: import boundary, views, refusals, canary, demo (ADR-011)."""
 
 import ast
+import hashlib
 import json
-import shutil
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
 import pytest
+from streamlit.testing.v1 import AppTest
 
 from track2 import ui_demo
-from track2.client import ApiClient, ApprovalRequestView
+from track2.client import ApiClient, ApiError, ApprovalRequestView
 from track2.local_run import LABEL
 from track2.ui_demo import (
     CANARY,
@@ -26,7 +27,9 @@ from track2.ui_demo import (
 ROOT = Path(__file__).resolve().parents[1]
 UI_SOURCE = ROOT / "ui" / "app.py"
 ALLOWED_IMPORTS = {
+    "base64",
     "os",
+    "pathlib",
     "collections.abc",
     "streamlit",
     "track2.client",
@@ -167,20 +170,33 @@ def test_compensation_approval_through_the_ui(tmp_path: Path) -> None:
         built.close()
 
 
-def test_demo_passes_and_writes_labeled_results() -> None:
-    # Output stays in the git-ignored EVIDENCE folder (it holds a digest).
-    out = ROOT / "EVIDENCE" / "s13-test-out"
-    shutil.rmtree(out, ignore_errors=True)
-    try:
-        output = out / "s13-ui-smoke.json"
-        assert ui_demo.run(output, runtime_dir=out / "work") is True
-        results = json.loads(output.read_text(encoding="utf-8"))
-        assert results["overall"] == "PASS" and results["mode"] == "deterministic"
-        assert results["label"] == LABEL
-        assert results["normalized_digest"] == ui_demo.normalized_digest(results)
-        assert (out / ui_demo.SUMMARY_NAME).exists()
-    finally:
-        shutil.rmtree(out, ignore_errors=True)
+def test_demo_passes_and_writes_labeled_results(tmp_path: Path) -> None:
+    output = tmp_path / "smoke" / "s13-ui-smoke.json"
+    assert ui_demo.run(output, runtime_dir=tmp_path / "work") is True
+    results = json.loads(output.read_text(encoding="utf-8"))
+    assert results["overall"] == "PASS" and results["mode"] == "deterministic"
+    assert results["label"] == LABEL
+    assert results["normalized_digest"] == ui_demo.normalized_digest(results)
+    assert (output.parent / ui_demo.SUMMARY_NAME).exists()
+
+
+@pytest.mark.parametrize("existing", ["result", "summary"])
+def test_demo_refuses_existing_evidence_before_starting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: str
+) -> None:
+    output = tmp_path / "result.json"
+    summary = tmp_path / ui_demo.SUMMARY_NAME
+    preserved = output if existing == "result" else summary
+    preserved.write_bytes(b"historical evidence")
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        pytest.fail("must refuse before starting the runtime")
+
+    monkeypatch.setattr(ui_demo, "UiHarness", forbidden)
+    with pytest.raises(FileExistsError):
+        ui_demo.run(output)
+    assert preserved.read_bytes() == b"historical evidence"
+    assert not (summary if existing == "result" else output).exists()
 
 
 @pytest.mark.parametrize("compensation", [False, True])
@@ -224,5 +240,127 @@ def test_decision_uses_the_previously_displayed_binding(
         app.button(key="approve").click().run()
         assert sent == [displayed]
         assert any("accepted approve" in str(s.value) for s in app.success)
+    finally:
+        built.close()
+
+
+# SHA-256 of the approved Module 10 artwork.
+BRAND_ASSETS = {
+    "brand-header.png": (
+        "bdd3afff4bf1d944229f610c9fb2e308ce83cc6cde97d681cb7151fd9f97161b"  # pragma: allowlist secret
+    ),
+    "ad-astra-logo.png": (
+        "6cf855e6f7d2d5155c54475a03c487b3f138cf6c47acb93d2edb0dbcada9f638"  # pragma: allowlist secret
+    ),
+    "favicon.png": "6c3af6864a10a6f465dc9b106bfd6e6dbf157eeacb74049b394e102895467e87",  # pragma: allowlist secret
+}
+AUTHOR_LINKS = (
+    "https://github.com/dmortalla/dm-aiep-capstone-track-02",
+    "https://www.linkedin.com/in/darrell-mortalla-77857012a",
+    "https://dmortalla.dev",
+)
+
+
+def assert_branded(app: AppTest) -> None:
+    text = rendered_text(app)
+    for needle in (
+        "Developed from Techademy AI Engineering program requirements.",
+        "Darrell Mortalla",
+        "Independent AI Engineering",
+        *AUTHOR_LINKS,
+    ):
+        assert needle in text, needle
+
+
+def test_brand_assets_are_canonical_and_packaged() -> None:
+    for name, digest in BRAND_ASSETS.items():
+        data = (ROOT / "ui" / "assets" / name).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == digest, name
+    assert (ROOT / "ui" / ".streamlit" / "config.toml").is_file()
+    assert "COPY ui ./ui" in (ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+
+def test_controls_are_on_the_main_page_without_a_sidebar(
+    harness: UiHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Later harnesses repoint the variable; pin it to this server.
+    monkeypatch.setenv("TRACK2_API_URL", harness.base_url)
+    assert "sidebar" not in UI_SOURCE.read_text(encoding="utf-8")
+    app = select_identity(harness.app(), "vera")
+    assert not app.sidebar.children
+    principal = harness.client("vera").me().principal_id
+    assert any(principal in str(c.value) for c in app.caption)
+    app = app.button(key="refresh").click().run()
+    assert not app.exception and not app.sidebar.children
+    assert app.selectbox(key="identity").value == "vera"
+    assert any(LABEL in str(i.value) for i in app.info)
+    assert_branded(app)
+
+
+def test_unreachable_api_keeps_the_warning_and_footer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TRACK2_API_URL", "http://127.0.0.1:1")
+    app = AppTest.from_file(str(UI_SOURCE), default_timeout=30).run()
+    assert not app.exception
+    assert any("MODE: UNKNOWN" in str(w.value) for w in app.warning)
+    assert any("not reachable" in m for m in errors(app))
+    assert not app.dataframe
+    assert app.selectbox(key="identity") and app.button(key="refresh")
+    assert_branded(app)
+
+
+@pytest.mark.parametrize("compensation", [False, True])
+def test_applied_decision_lost_response_reconciles_without_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compensation: bool
+) -> None:
+    built = UiHarness(
+        tmp_path / "ambiguous", faults=("false_success",) if compensation else ()
+    )
+    try:
+        wf = built.workflow_ids[1] if compensation else built.workflow_ids[0]
+        app = open_workflow(select_identity(built.app(), "avery"), wf)
+        if compensation:
+            app.button(key="approve").click().run()
+            assert built.wait_for(wf, "AWAITING_COMPENSATION_APPROVAL", "avery")
+            app = open_workflow(select_identity(built.app(), "avery"), wf)
+        method = "decide_compensation" if compensation else "decide"
+        original = getattr(ApiClient, method)
+        original_me = ApiClient.me
+        calls: list[ApprovalRequestView] = []
+        fail_read = [False]
+
+        def lost(
+            self: ApiClient,
+            workflow_id: str,
+            decision: str,
+            request: ApprovalRequestView,
+        ) -> object:
+            calls.append(request)
+            original(self, workflow_id, decision, request)
+            fail_read[0] = True
+            raise ApiError(0, "unreachable")
+
+        def unavailable_once(self: ApiClient) -> object:
+            if fail_read[0]:
+                fail_read[0] = False
+                raise ApiError(0, "unreachable")
+            return original_me(self)
+
+        monkeypatch.setattr(ApiClient, method, lost)
+        monkeypatch.setattr(ApiClient, "me", unavailable_once)
+        app.button(key="approve").click().run()
+        assert any("MODE: UNKNOWN" in str(w.value) for w in app.warning)
+        assert len(calls) == 1
+        assert built.wait_for(
+            wf, "COMPENSATED" if compensation else "VERIFIED", "avery"
+        )
+        app.button(key="refresh").click().run()
+        assert not app.exception
+        assert app.selectbox(key="workflow").value == wf
+        assert any("outcome is unknown" in m and "Refresh" in m for m in errors(app))
+        assert not any(b.key == "approve" for b in app.button)
+        assert ("COMPENSATED" if compensation else "VERIFIED") in rendered_text(app)
+        assert len(calls) == 1
     finally:
         built.close()

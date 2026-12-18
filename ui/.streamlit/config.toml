@@ -1,0 +1,9 @@
+# Approved dark enterprise-console theme (Module 10 branding standard).
+[theme]
+base = "dark"
+primaryColor = "#FF4B4B"
+backgroundColor = "#0E1117"
+secondaryBackgroundColor = "#292D37"
+textColor = "#FAFAFA"
+borderColor = "#303640"
+baseRadius = "0.5rem"
