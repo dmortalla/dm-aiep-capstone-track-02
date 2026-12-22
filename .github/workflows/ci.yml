@@ -20,7 +20,13 @@ jobs:
       - run: uv run --no-sync pytest --basetemp tests/.tmp
       - run: uv run --no-sync python -m track2.evaluation --check
       - run: uv run --no-sync python -m compileall -q src tests ui
-      - run: uv export --locked --no-emit-project --format requirements-txt --no-hashes | uv run --no-sync python -m pip_audit --requirement /dev/stdin --no-deps --disable-pip
+      # TEMPORARY security exception: CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9), Pillow <= 13.0.0.
+      # Medium-severity denial of service in ImageMath integer division/modulo; no patched release.
+      # No ImageMath use was found in this project or in the inspected Streamlit source; source
+      # inspection does not prove the flaw is unreachable. The vulnerability remains open.
+      # Risk authorized by the human owner in STEP 163. Review by 2027-01-22.
+      # Remove this exception as soon as a compatible fixed Pillow release is available.
+      - run: uv export --locked --no-emit-project --format requirements-txt --no-hashes | uv run --no-sync python -m pip_audit --requirement /dev/stdin --no-deps --disable-pip --ignore-vuln CVE-2026-137940
       - run: uv run --no-sync python scripts/check_secrets.py
       # --- S14 gates (deterministic milestone: G4, G6, G8, G9, documents) ---
       - run: uv run --no-sync python -m track2.release_suite
