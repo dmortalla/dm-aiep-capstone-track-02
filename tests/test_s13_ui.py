@@ -7,12 +7,15 @@ from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
+from wsgiref.types import WSGIEnvironment
 
 import pytest
 from streamlit.testing.v1 import AppTest
 
 from track2 import ui_demo
+from track2.api import ApiApp
 from track2.client import ApiClient, ApiError, ApprovalRequestView
+from track2.identity import VerifiedPrincipal
 from track2.local_run import LABEL
 from track2.ui_demo import (
     CANARY,
@@ -310,9 +313,13 @@ def test_unreachable_api_keeps_the_warning_and_footer(
     assert_branded(app)
 
 
+@pytest.mark.parametrize("failure", ["lost", "http_500"])
 @pytest.mark.parametrize("compensation", [False, True])
 def test_applied_decision_lost_response_reconciles_without_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compensation: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    compensation: bool,
+    failure: str,
 ) -> None:
     built = UiHarness(
         tmp_path / "ambiguous", faults=("false_success",) if compensation else ()
@@ -330,6 +337,18 @@ def test_applied_decision_lost_response_reconciles_without_retry(
         calls: list[ApprovalRequestView] = []
         fail_read = [False]
 
+        handle_request = ApiApp._handle
+        faulted: list[int] = []
+
+        def applied_then_fault(
+            self: ApiApp, environ: WSGIEnvironment, caller: list[VerifiedPrincipal]
+        ) -> object:
+            status, payload = handle_request(self, environ, caller)
+            if environ["REQUEST_METHOD"] == "POST":
+                faulted.append(status)
+                raise RuntimeError("simulated fault after the decision was applied")
+            return status, payload
+
         def lost(
             self: ApiClient,
             workflow_id: str,
@@ -337,6 +356,11 @@ def test_applied_decision_lost_response_reconciles_without_retry(
             request: ApprovalRequestView,
         ) -> object:
             calls.append(request)
+            if failure == "http_500":
+                # The server applies the decision, then really answers 500.
+                with monkeypatch.context() as patch:
+                    patch.setattr(ApiApp, "_handle", applied_then_fault)
+                    return original(self, workflow_id, decision, request)
             original(self, workflow_id, decision, request)
             fail_read[0] = True
             raise ApiError(0, "unreachable")
@@ -350,7 +374,11 @@ def test_applied_decision_lost_response_reconciles_without_retry(
         monkeypatch.setattr(ApiClient, method, lost)
         monkeypatch.setattr(ApiClient, "me", unavailable_once)
         app.button(key="approve").click().run()
-        assert any("MODE: UNKNOWN" in str(w.value) for w in app.warning)
+        if failure == "lost":
+            assert any("MODE: UNKNOWN" in str(w.value) for w in app.warning)
+        else:
+            assert faulted == [200]
+            assert_unknown_outcome(app)
         assert len(calls) == 1
         assert built.wait_for(
             wf, "COMPENSATED" if compensation else "VERIFIED", "avery"
@@ -358,9 +386,123 @@ def test_applied_decision_lost_response_reconciles_without_retry(
         app.button(key="refresh").click().run()
         assert not app.exception
         assert app.selectbox(key="workflow").value == wf
-        assert any("outcome is unknown" in m and "Refresh" in m for m in errors(app))
+        if failure == "lost":
+            assert_unknown_outcome(app)
         assert not any(b.key == "approve" for b in app.button)
         assert ("COMPENSATED" if compensation else "VERIFIED") in rendered_text(app)
         assert len(calls) == 1
     finally:
         built.close()
+
+
+def assert_unknown_outcome(app: AppTest) -> None:
+    assert any("outcome is unknown" in m and "Refresh" in m for m in errors(app))
+    assert not any("Server refused" in m for m in errors(app))
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "compensation"),
+    [
+        (500, "internal_error", False),
+        (503, "operation_unavailable", True),
+        (403, "forbidden", False),
+        (409, "approval_refused", True),
+    ],
+)
+def test_failed_decision_is_classified_and_submitted_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    code: str,
+    compensation: bool,
+) -> None:
+    built = UiHarness(
+        tmp_path / "classify", faults=("false_success",) if compensation else ()
+    )
+    try:
+        wf = built.workflow_ids[1] if compensation else built.workflow_ids[0]
+        app = open_workflow(select_identity(built.app(), "avery"), wf)
+        pending = "AWAITING_APPROVAL"
+        if compensation:
+            app.button(key="approve").click().run()
+            pending = "AWAITING_COMPENSATION_APPROVAL"
+            assert built.wait_for(wf, pending, "avery")
+            app = open_workflow(select_identity(built.app(), "avery"), wf)
+        calls: list[str] = []
+
+        def failing(
+            self: ApiClient,
+            workflow_id: str,
+            decision: str,
+            request: ApprovalRequestView,
+        ) -> object:
+            calls.append(decision)
+            raise ApiError(status, code)
+
+        method = "decide_compensation" if compensation else "decide"
+        monkeypatch.setattr(ApiClient, method, failing)
+        app.button(key="approve").click().run()
+        if status >= 500:
+            assert_unknown_outcome(app)
+        else:
+            assert any(
+                f"Server refused: HTTP {status} {code}" in m for m in errors(app)
+            )
+            assert not any("unknown" in m for m in errors(app))
+        app.button(key="refresh").click().run()
+        assert app.selectbox(key="workflow").value == wf
+        assert any(b.key == "approve" for b in app.button)
+        assert built.client("avery").review(wf).workflow["state"] == pending
+        assert calls == ["approve"]
+    finally:
+        built.close()
+
+
+def test_unreadable_approval_request_reports_nothing_submitted(
+    harness: UiHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TRACK2_API_URL", harness.base_url)
+    calls: list[object] = []
+
+    def unavailable(self: ApiClient, workflow_id: str) -> object:
+        raise ApiError(503, "authorization_unavailable")
+
+    monkeypatch.setattr(ApiClient, "approval_request", unavailable)
+    monkeypatch.setattr(ApiClient, "decide", lambda *args: calls.append(args))
+    app = open_workflow(
+        select_identity(harness.app(), "avery"), harness.workflow_ids[0]
+    )
+    app.button(key="approve").click().run()
+    assert any("No decision was submitted" in m for m in errors(app))
+    assert not calls
+
+
+def test_unreadable_request_blocks_submission_even_with_displayed_binding(
+    harness: UiHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TRACK2_API_URL", harness.base_url)
+    wf = harness.workflow_ids[0]
+    # The first render displays and retains a valid server binding.
+    app = open_workflow(select_identity(harness.app(), "avery"), wf)
+    assert not errors(app)
+    calls: list[object] = []
+
+    def unavailable(self: ApiClient, workflow_id: str) -> object:
+        raise ApiError(503, "authorization_unavailable")
+
+    def capture(
+        self: ApiClient,
+        workflow_id: str,
+        decision: str,
+        request: ApprovalRequestView,
+    ) -> object:
+        calls.append((workflow_id, decision, request))
+        raise AssertionError("decision must not be submitted")
+
+    monkeypatch.setattr(ApiClient, "approval_request", unavailable)
+    monkeypatch.setattr(ApiClient, "decide", capture)
+    app.button(key="approve").click().run()
+    assert any("No decision was submitted" in m for m in errors(app))
+    assert not calls
+    assert not app.exception
+    assert harness.client("avery").review(wf).workflow["state"] == "AWAITING_APPROVAL"

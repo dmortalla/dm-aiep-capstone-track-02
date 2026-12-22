@@ -315,11 +315,13 @@ def _decision_panel(client: ApiClient, workflow_id: str, status: str) -> None:
         # human actually reviewed, rather than approving a newly fetched plan.
         st.session_state[binding_key] = request
         return
+    submitted = False
     try:
+        if read_error is not None:
+            raise read_error
         if not isinstance(displayed, ApprovalRequestView):
-            if read_error is not None:
-                raise read_error
             raise ApiError(409, "review_required")
+        submitted = True
         result = (
             client.decide_compensation(workflow_id, chosen, displayed)
             if compensation
@@ -331,13 +333,24 @@ def _decision_panel(client: ApiClient, workflow_id: str, status: str) -> None:
         )
         st.rerun()
     except ApiError as error:
-        st.session_state["flash"] = (
-            "error",
-            "Decision outcome is unknown; it may already have been applied. "
-            "Use Refresh and review the workflow and audit before deciding again."
-            if not error.status or error.code == "invalid_response"
-            else _refusal(error),
+        # A lost, unreadable or 5xx answer does not say whether the server
+        # applied the decision. Never retry it; the human reconciles.
+        unknown = (
+            not error.status or error.status >= 500 or error.code == "invalid_response"
         )
+        if not unknown:
+            message = _refusal(error)
+        elif submitted:
+            message = (
+                "Decision outcome is unknown; it may already have been applied. "
+                "Use Refresh and review the workflow and audit before deciding again."
+            )
+        else:
+            message = (
+                "No decision was submitted: the approval request could not be read. "
+                "Use Refresh and review the workflow before deciding."
+            )
+        st.session_state["flash"] = ("error", message)
         st.rerun()
 
 

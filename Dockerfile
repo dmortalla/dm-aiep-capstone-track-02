@@ -50,4 +50,4 @@ CMD ["python", "-m", "track2.serve"]
 FROM runtime AS ui
 USER 10001:10001
 EXPOSE 8080
-CMD ["python", "-m", "streamlit", "run", "ui/app.py", "--server.headless", "true", "--server.address", "0.0.0.0", "--server.port", "8080", "--browser.gatherUsageStats", "false", "--server.fileWatcherType", "none"]
+CMD ["python", "-m", "streamlit", "run", "ui/app.py", "--server.headless", "true", "--server.address", "0.0.0.0", "--server.port", "8080", "--browser.gatherUsageStats", "false", "--server.fileWatcherType", "none", "--browser.serverAddress", "localhost"]
