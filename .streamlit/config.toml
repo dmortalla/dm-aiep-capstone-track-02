@@ -1,0 +1,18 @@
+# Hosted demonstration (Streamlit Community Cloud reads the repository root).
+# The theme repeats ui/.streamlit/config.toml; a test keeps the two identical.
+[theme]
+base = "dark"
+primaryColor = "#FF4B4B"
+backgroundColor = "#0E1117"
+secondaryBackgroundColor = "#292D37"
+textColor = "#FAFAFA"
+borderColor = "#303640"
+baseRadius = "0.5rem"
+
+[client]
+# No developer menu items for visitors; no stack traces or exception text.
+toolbarMode = "viewer"
+showErrorDetails = "none"
+
+[browser]
+gatherUsageStats = false

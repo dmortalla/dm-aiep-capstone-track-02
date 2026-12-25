@@ -5,7 +5,9 @@ the typed API client; the server authorizes each request again (UI-02). This
 file imports no domain, agent, adapter, provider, policy, or workflow module,
 decides nothing, and has no control that could change the execution mode.
 
-Run with ``python -m track2.local_run`` (starts the API and this app).
+Run with ``python -m track2.local_run`` (starts the API and this app). The
+public demonstration entry point (``cloud/streamlit_app.py``) runs this file
+with ``HOSTED_SESSION``: a private per-visitor session behind the same client.
 """
 
 import base64
@@ -19,6 +21,7 @@ from track2.client import (
     ApiClient,
     ApiError,
     ApprovalRequestView,
+    HostedSession,
     Me,
     Review,
     metadata_id_token_provider,
@@ -29,6 +32,16 @@ TITLE = "Enterprise Agentic Operations Platform"
 DETERMINISTIC_LABEL = "DETERMINISTIC — SIMULATED TARGET SYSTEM — NOT A LIVE PROVIDER"
 # Local fixture identity handles (synthetic); roles are decided by the server.
 HANDLES = ("alice", "avery", "ari", "vera", "adam", "bob")
+# Set only by the hosted entry point; the server still decides every permission.
+HOSTED: HostedSession | None = globals().get("HOSTED_SESSION")
+HOSTED_IDENTITIES = {
+    "alice": "alice (simulated operator)",
+    "avery": "avery (simulated approver)",
+    "ari": "ari (second simulated approver)",
+    "vera": "vera (simulated viewer)",
+    "adam": "adam (simulated administrator)",
+    "bob": "bob (simulated operator of another tenant)",
+}
 AWAITING = "AWAITING_APPROVAL"
 AWAITING_COMPENSATION = "AWAITING_COMPENSATION_APPROVAL"
 # Approved DM AI Engineering artwork, resolved beside this source file.
@@ -419,27 +432,89 @@ def _workflow_view(client: ApiClient, workflow_id: str, status: str) -> None:
         )
 
 
+def _demo_controls(session: HostedSession) -> None:
+    """Public demonstration only: disclosure, incident intake, and reset."""
+    st.warning(
+        "Public demonstration: every incident, identity, tool and target system is "
+        "simulated, and the agents use a scripted deterministic model. Choosing an "
+        "identity is not sign-in or authentication. Your session is private and "
+        "temporary.",
+        icon=":material/science:",
+    )
+    with st.expander("How to try it", expanded=True):
+        st.markdown(
+            "1. Submit a synthetic incident; agents triage it, add cited context "
+            "and plan, then policy requires approval.\n"
+            "2. As **vera (simulated viewer)**, open the **Approval** tab and try to "
+            "approve: the server refuses.\n"
+            "3. Switch to **avery (simulated approver)** and approve the same plan.\n"
+            "4. Read the **Verification**, **Timeline** and **Audit** tabs."
+        )
+    with st.container(border=True):
+        choices = {i.scenario_id: i for i in session.incidents()}
+        if choices:
+            picked = st.selectbox(
+                "Synthetic incident",
+                list(choices),
+                format_func=lambda value: choices[value].title,
+                key="incident",
+            )
+            st.caption(choices[picked].expectation)
+        else:
+            picked = None
+            st.caption("All incidents were submitted. Reset to start again.")
+        submit, reset = st.columns(2)
+        if submit.button(
+            "Submit incident", key="submit", type="primary", disabled=picked is None
+        ):
+            workflow_id = session.submit(str(picked))
+            st.session_state["selected-workflow"] = workflow_id
+            st.session_state.pop("workflow", None)
+            st.session_state["flash"] = (
+                "ok",
+                "The simulated monitoring source submitted the incident.",
+            )
+            st.rerun()
+        if reset.button("Reset my session", key="reset"):
+            session.close()
+            st.session_state.clear()
+            st.rerun()
+
+
 def _console() -> None:
     """Session controls, mode banner, workflow lists and the selected workflow."""
     # The mode banner stays directly under the title; it is filled once the
     # server has answered for the identity chosen below.
     banner = st.empty()
     _overview()
+    if HOSTED is not None:
+        _demo_controls(HOSTED)
     base_url = os.environ.get("TRACK2_API_URL", "http://127.0.0.1:8765")
     controls = st.container(border=True)
     with controls:
         picker, action = st.columns([3, 1], vertical_alignment="bottom")
         handle = picker.selectbox(
-            "Sign in as (local fixture identity)", HANDLES, key="identity"
+            "Sign in as (local fixture identity)"
+            if HOSTED is None
+            else "Act as (simulated identity, not authentication)",
+            HANDLES,
+            format_func=lambda value: (
+                value if HOSTED is None else HOSTED_IDENTITIES[value]
+            ),
+            key="identity",
         )
         action.button(
             "Refresh", key="refresh", icon=":material/refresh:", width="stretch"
         )
     audience = os.environ.get("TRACK2_API_AUDIENCE", "")
-    client = ApiClient(
-        base_url,
-        handle,
-        headers_provider=metadata_id_token_provider(audience) if audience else None,
+    client = (
+        HOSTED.client(handle)
+        if HOSTED is not None
+        else ApiClient(
+            base_url,
+            handle,
+            headers_provider=metadata_id_token_provider(audience) if audience else None,
+        )
     )
     me: Me | None = None
     try:
@@ -447,6 +522,10 @@ def _console() -> None:
     except ApiError as error:
         with banner:
             _banner(None)
+        if error.status == 429:
+            st.info(
+                "Rate limit reached for this identity. Wait a minute, then Refresh."
+            )
         st.error(_refusal(error) if error.status else "The API is not reachable.")
         return
     assert me is not None
@@ -461,22 +540,37 @@ def _console() -> None:
     except ApiError as error:
         st.error(_refusal(error))
         return
+
+    def row(workflow_id: str, status: str) -> dict[str, str]:
+        base = {"workflow": workflow_id, "status": status}
+        return (
+            base if HOSTED is None else {"incident": HOSTED.title(workflow_id), **base}
+        )
+
+    def label(workflow_id: str) -> str:
+        # No status here: a selector can keep showing an earlier label after the
+        # state changes. Status is read fresh in the tables and the detail view.
+        title = "" if HOSTED is None else HOSTED.title(workflow_id)
+        return f"{title} · {workflow_id}" if title else workflow_id
+
     left, right = st.columns(2)
     with left:
         st.markdown("### Workflows")
         st.dataframe(
-            [{"workflow": w.workflow_id, "status": w.status} for w in workflows],
+            [row(w.workflow_id, w.status) for w in workflows],
             hide_index=True,
         )
     queue = [w for w in workflows if w.status in (AWAITING, AWAITING_COMPENSATION)]
     with right:
         st.markdown("### Approval queue")
         st.dataframe(
-            [{"workflow": w.workflow_id, "status": w.status} for w in queue],
+            [row(w.workflow_id, w.status) for w in queue],
             hide_index=True,
         )
     if not workflows:
         st.caption("No workflows are visible to this identity.")
+        if HOSTED is not None:
+            st.caption("Submit a synthetic incident above to create one.")
         return
     by_id = {w.workflow_id: w for w in workflows}
     workflow_ids = list(by_id)
@@ -487,7 +581,7 @@ def _console() -> None:
         "Open workflow",
         workflow_ids,
         index=workflow_ids.index(previous) if previous in workflow_ids else 0,
-        format_func=lambda value: f"{value} — {by_id[value].status}",
+        format_func=label,
         key="workflow",
     )
     st.session_state["selected-workflow"] = choice

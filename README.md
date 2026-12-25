@@ -372,3 +372,12 @@ Container entrypoint: `python -m track2.serve` serves the deterministic API (loo
 
 Limits: fixture identities, ephemeral SQLite on one instance, single-threaded server, no managed secrets or tracing export, hosted CI unverified until the run actually executes, no E4 or E5. S14-C1 was independently reviewed and accepted by the owner on 2026-12-17 as a qualified deterministic milestone (the overall S14 release and deployment obligations remain open). Final-candidate regression: 2332 collected, 2331 passed, 1 failed (an S13 AppTest timeout, F-08; the isolated S13 UI suite passed, 12 tests); criterion 8 and G2 are QUALIFIED_ACCEPTED, not PASS.
 
+## Public demonstration profile (Streamlit Community Cloud, not yet deployed)
+
+`cloud/streamlit_app.py` is a free-hosting entry point for the reviewer UI. Each visitor gets a private, temporary deterministic runtime in one process: submit a synthetic incident, see the agents plan it, have a simulated viewer refused, approve it, and read the verification and audit results. No credentials, secrets, paid services, or real infrastructure. It has been run locally only. From the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run cloud/streamlit_app.py --server.address 127.0.0.1
+```
+
+Deployment settings and the steps that remain are in [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md) section 8.

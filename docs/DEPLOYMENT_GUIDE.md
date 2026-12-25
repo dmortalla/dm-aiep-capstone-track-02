@@ -78,3 +78,51 @@ terraform -chdir=infra/terraform destroy
 ```
 
 Then delete any pushed images, the budget, and the project if it was created for this purpose. Confirm in the console that no Cloud Run service, secret or repository remains.
+
+## 8. Streamlit Community Cloud public demonstration (NOT EXECUTED)
+
+**Deterministic demonstration only. Not live-verified. Not production-ready.** This is a second, separate hosting profile. It does not change the GCP reference above. It has been run locally only; it has **not** been deployed to or verified on Community Cloud.
+
+### 8.1 How it runs
+
+`cloud/streamlit_app.py` runs the same `ui/app.py` in one process. Each visitor session gets its own deterministic runtime (SQLite files in a private temporary directory, fresh synthetic secrets). The typed client calls that runtime's WSGI API in process, so no port, backend service, database, key, or secret is needed. Identities are simulated: choosing one is not authentication.
+
+| Bound | Value (`src/track2/hosted_demo.py`) |
+|---|---|
+| Concurrent sessions | 20; at capacity only a session idle for 2 minutes or more is displaced |
+| Idle and maximum session age | 20 minutes and 2 hours |
+| Submissions | the 5 reviewed synthetic incidents, each once per session; no free text |
+| API rate limit | unchanged: 60 requests per identity per 60 seconds |
+
+### 8.2 Deployment settings
+
+| Setting | Value |
+|---|---|
+| Repository | `dmortalla/dm-aiep-capstone-track-02` |
+| Branch | `main` |
+| Main file path | `cloud/streamlit_app.py` |
+| Python version (Advanced settings) | **3.14** (required: the code uses 3.14-only syntax) |
+| Dependencies | `cloud/requirements.txt` (hash-pinned export of `uv.lock`; a file beside the entry point takes precedence over the root `uv.lock`) |
+| Configuration | `.streamlit/config.toml` at the repository root |
+| Secrets | none; leave empty and do not set `TRACK2_MODE` |
+
+### 8.3 Human actions, in order
+
+1. Accept or reject the open Pillow advisory CVE-2026-137940 (the [upstream advisory](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9) now lists 13.1.0 as patched, but on 2026-12-25 PyPI had no 13.1.0 release, so this candidate still pins affected 13.0.0 and CI still ignores this one finding; upstream rates it Low, [OSV](https://osv.dev/vulnerability/GHSA-rr9w-vmjp-9cg9) 5.7 Medium) for **public** exposure. Upgrade instead if a release is available by then. The earlier acceptance ended with the STEP 166 teardown. Do not deploy without a new decision.
+2. Review, commit, and push the candidate to `main`. Every later push to `main` redeploys the app.
+3. Sign in at `https://share.streamlit.io` with GitHub, choose **Create app**, and enter the settings above (a private repository needs the extra GitHub access Streamlit requests).
+4. In **Advanced settings** select Python 3.14, leave Secrets empty, then **Deploy**.
+5. In the build log confirm Python 3.14 and that dependencies came from `cloud/requirements.txt`.
+6. Set the app's sharing to public if recruiters should reach it without an invitation.
+
+### 8.4 Hosted verification (still outstanding)
+
+In the hosted app: submit an incident; as vera confirm the 403 refusal; as avery approve and reach VERIFIED; read Verification, Timeline, and Audit; open a second private window and confirm it starts empty; use **Reset my session**; check a phone-width screen; confirm no developer menu items appear to a signed-out visitor. Record the URL, commit, date, and screenshots.
+
+To remove the demonstration, delete the app in the Community Cloud workspace.
+
+### 8.5 Local equivalent
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run cloud/streamlit_app.py --server.address 127.0.0.1
+```

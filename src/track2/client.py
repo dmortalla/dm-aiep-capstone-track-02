@@ -189,6 +189,29 @@ def _mappings(value: object) -> tuple[Mapping[str, object], ...]:
     return tuple(_mapping(item) for item in value)
 
 
+@dataclass(frozen=True)
+class HostedIncident:
+    """A reviewed synthetic incident a public demo visitor may submit."""
+
+    scenario_id: str
+    title: str
+    expectation: str
+
+
+class HostedSession(Protocol):
+    """What the UI may use from a hosting profile's private session."""
+
+    def client(self, handle: str) -> ApiClient: ...
+
+    def incidents(self) -> tuple[HostedIncident, ...]: ...
+
+    def title(self, workflow_id: str) -> str: ...
+
+    def submit(self, scenario_id: str) -> str: ...
+
+    def close(self) -> None: ...
+
+
 class ApiClient:
     """A client bound to one base URL and one fixture identity handle."""
 

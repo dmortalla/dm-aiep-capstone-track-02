@@ -194,6 +194,10 @@ S14-C1 (deployment, adversarial acceptance, and release) is implemented as one o
 - **Regression record.** Original Builder regression (pre-correction candidate): 2327 passed. Final corrected candidate, one complete native run: 2332 collected, 2331 passed, 1 failed, 0 skipped, 0 errors, exit 1. The failure was `tests/test_s13_ui.py::test_banner_views_and_no_mode_control`, a Streamlit AppTest 30 s timeout; the isolated S13 UI suite passed (12 tests). Host load is the probable explanation, not a proven root cause. No additional full regression was performed. Criterion 8 and local gate G2 are QUALIFIED_ACCEPTED under explicit human authorization, not PASS. This S13 AppTest timeout is recorded under F-08 and is distinct from the two previously documented S10 timing-sensitive tests.
 - **Still open.** Hosted CI (DEP-04 Not met until proven), E4 NOT_PERFORMED, E5 NOT_PERFORMED, no deployment, F-03 (fixture identities) and F-10 (Cloud Run authorization header, unverified) limitations, the cached vulnerability database qualification, and criteria 6, 27 and 32. S14-C1 is accepted; the overall S14 release and deployment obligations remain open. This is not a production release.
 
+## STEP 168 Community Cloud demonstration candidate (2026-12-22)
+
+A Builder candidate on `36aaf64`, pending independent review and uncommitted: a Streamlit Community Cloud hosting profile (`cloud/streamlit_app.py`, `src/track2/hosted_demo.py`) with a private deterministic runtime per visitor session, synthetic incident submission and session reset, and a corrected workflow selector label. Verified locally only. **Not deployed to and not verified on Community Cloud.** Public exposure needs a new human decision on the open Pillow advisory CVE-2026-137940. No requirement status, evidence class, or earlier qualification changes. Procedure: `docs/DEPLOYMENT_GUIDE.md` section 8.
+
 ## Summary
 
 | Item | State |
