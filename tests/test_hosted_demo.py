@@ -117,6 +117,22 @@ def test_selector_label_carries_no_status() -> None:
     assert not any("AWAITING" in option for option in options)
 
 
+def test_each_new_incident_is_opened_and_stays_open() -> None:
+    app = submit(visitor(), "s11-restart")
+    for scenario_id in ("s11-scale", "s11-clear-cache"):
+        app = submit(app, scenario_id)
+        newest = str(app.dataframe[0].value["workflow"].iloc[-1])
+        assert app.selectbox(key="workflow").value == newest
+        # AppTest keeps no browser value, so check the instruction that makes a
+        # real browser drop its previous choice; a default index does not.
+        assert app.selectbox(key="workflow").proto.set_value
+        app = act_as(app, "avery")
+        app.button(key="refresh").click().run()
+        assert app.selectbox(key="workflow").value == newest
+        app = act_as(app, "alice")
+    assert not any("Session State" in str(w.value) for w in app.warning)
+
+
 def test_two_visitors_are_isolated_and_reset_is_private() -> None:
     first = submit(visitor(), "s11-restart")
     second = visitor()

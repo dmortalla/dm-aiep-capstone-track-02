@@ -469,7 +469,9 @@ def _demo_controls(session: HostedSession) -> None:
         ):
             workflow_id = session.submit(str(picked))
             st.session_state["selected-workflow"] = workflow_id
-            st.session_state.pop("workflow", None)
+            # Set the selector's own value: clearing it leaves the browser
+            # showing, and then resending, the previously opened workflow.
+            st.session_state["workflow"] = workflow_id
             st.session_state["flash"] = (
                 "ok",
                 "The simulated monitoring source submitted the incident.",
@@ -577,10 +579,13 @@ def _console() -> None:
     # Widget state is discarded when an unreachable-API render omits it.
     # Keep the selection separately, and restore only from this caller's list.
     previous = st.session_state.get("selected-workflow")
+    if st.session_state.get("workflow") not in workflow_ids:
+        st.session_state["workflow"] = (
+            previous if previous in workflow_ids else workflow_ids[0]
+        )
     choice = st.selectbox(
         "Open workflow",
         workflow_ids,
-        index=workflow_ids.index(previous) if previous in workflow_ids else 0,
         format_func=label,
         key="workflow",
     )
